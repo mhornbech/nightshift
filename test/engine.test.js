@@ -1,13 +1,87 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {safeRead,safeList,validateReadRequest,acquireLock} from '../src/safety.js';
 import {parseSupervisor,activeSessions,extractAssistant,Nightshift} from '../src/engine.js';
-import {validateConfig} from '../src/core.js';
+import {OpenCode,resolveConfigPaths,validateConfig,workspaceRootForConfig} from '../src/core.js';
 const config={server:{url:'http://127.0.0.1:4096'},supervisor:{session:'super',directory:'/tmp/super'},tasks:[{id:'one',session:'dev',directory:'/tmp/dev',goal:'fix',maxMinutes:2}]};
+test('OpenCode client accepts the documented OPENCODE_PASSWORD variable',async t=>{
+ const priorPassword=process.env.OPENCODE_PASSWORD,priorServerPassword=process.env.OPENCODE_SERVER_PASSWORD;
+ process.env.OPENCODE_PASSWORD='local-test-password';delete process.env.OPENCODE_SERVER_PASSWORD;
+ const server=http.createServer((request,response)=>{response.writeHead(200,{'content-type':'application/json'});response.end('{}');});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ t.after(async()=>{
+  if(priorPassword===undefined)delete process.env.OPENCODE_PASSWORD;else process.env.OPENCODE_PASSWORD=priorPassword;
+  if(priorServerPassword===undefined)delete process.env.OPENCODE_SERVER_PASSWORD;else process.env.OPENCODE_SERVER_PASSWORD=priorServerPassword;
+  await new Promise(resolve=>server.close(resolve));
+ });
+ const client=new OpenCode({url:`http://127.0.0.1:${server.address().port}`});
+ await client.req('GET','/api/info','/tmp');
+ assert.equal(client.password,'local-test-password');
+});
 test('configuration validates',()=>assert.equal(validateConfig(config),config));
+test('configuration accepts omitted task time limits',()=>{
+ const task={...config.tasks[0],minMinutes:null,maxMinutes:null};
+ assert.equal(validateConfig({...config,tasks:[task]}).tasks[0].maxMinutes,null);
+});
+test('editing a started task never aborts or schedules a restart',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-edit-active-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ let interrupted=0;
+ const oc={
+  status:async()=>({dev:{type:'busy'}}),
+  abort:async(session,directory)=>{assert.equal(session,'dev');assert.equal(directory,'/tmp/dev');interrupted++;}
+ };
+ const ns=new Nightshift({...config,tasks:config.tasks.map(task=>({...task}))},{state:path.join(root,'state.json'),report:path.join(root,'report.md')},oc);
+ ns.state={tasks:{one:{status:'running'}},events:[]};
+ ns.activeTaskId='one';ns.activeCallTaskId='one';ns.activeEntry=config.tasks[0];
+ await ns.applyTaskEdit('one',{...config.tasks[0],goal:'updated'});
+ assert.equal(interrupted,0);
+ assert.equal(ns.config.tasks[0].goal,'updated');
+ assert.equal(ns.restartRequests.has('one'),false);
+});
+test('explicitly restarting a started task aborts only its active session',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-restart-active-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ let interrupted=0;
+ const oc={
+  status:async()=>({dev:{type:'busy'}}),
+  abort:async(session,directory)=>{assert.equal(session,'dev');assert.equal(directory,'/tmp/dev');interrupted++;}
+ };
+ const ns=new Nightshift({...config,tasks:config.tasks.map(task=>({...task}))},{state:path.join(root,'state.json'),report:path.join(root,'report.md')},oc);
+ ns.state={tasks:{one:{status:'running'}},events:[]};
+ ns.activeTaskId='one';ns.activeEntry=config.tasks[0];
+ await ns.requestTaskRestart('one');
+ assert.equal(interrupted,1);
+ assert.equal(ns.restartRequests.has('one'),true);
+ assert.equal(ns.state.events.at(-1).type,'task_restart_requested');
+});
+test('editing a queued pending task updates it without interrupting or restarting',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-edit-pending-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ let interrupted=0;
+ const oc={status:async()=>({dev:{type:'busy'}}),abort:async()=>{interrupted++;}};
+ const ns=new Nightshift({...config,tasks:config.tasks.map(task=>({...task}))},{state:path.join(root,'state.json'),report:path.join(root,'report.md')},oc);
+ ns.state={tasks:{one:{status:'pending'}},events:[]};
+ await ns.applyTaskEdit('one',{...config.tasks[0],goal:'updated'});
+ assert.equal(interrupted,0);
+ assert.equal(ns.restartRequests.has('one'),false);
+ assert.equal(ns.config.tasks[0].goal,'updated');
+});
+test('relative configuration directories resolve from the workspace root',()=>{
+ const root='/workspace/nightshift-test';
+ const relative={...config,supervisor:{...config.supervisor,directory:'.nightshift/supervisor'},projectsRoot:'projects',tasks:[{...config.tasks[0],directory:'example'}]};
+ const resolved=resolveConfigPaths(relative,root);
+ assert.equal(resolved.supervisor.directory,path.join(root,'.nightshift/supervisor'));
+ assert.equal(Object.hasOwn(resolved,'projectsRoot'),false);
+ assert.equal(resolved.tasks[0].directory,path.join(root,'example'));
+ assert.equal(relative.tasks[0].directory,'example');
+ assert.equal(workspaceRootForConfig(path.join(root,'.nightshift','config.json')),root);
+ assert.equal(workspaceRootForConfig(path.join(root,'custom-config.json')),root);
+});
 test('reject duplicate sessions',()=>assert.throws(()=>validateConfig({...config,tasks:[{...config.tasks[0],session:'super'}]})));
 test('supervisor structured decisions',()=>{
  assert.equal(parseSupervisor('```json\n{"action":"REVISE","reason":"test missing","instruction":"add test"}\n```').action,'REVISE');
@@ -16,6 +90,8 @@ test('supervisor structured decisions',()=>{
 });
 test('global active session detection',()=>assert.deepEqual(activeSessions([{a:{type:'busy'},b:{type:'idle'}},{c:{type:'retry'}}]),['a','c']));
 test('extract only newly generated assistant output',()=>assert.equal(extractAssistant([{info:{id:'a',role:'assistant'},parts:[{type:'text',text:'old'}]},{info:{id:'b',role:'assistant'},parts:[{type:'text',text:'new'}]}],new Set(['a'])),'new'));
+test('extract OpenCode v2 assistant content and message IDs',()=>assert.equal(extractAssistant([{id:'a',type:'assistant',content:[{type:'text',text:'old'}]},{id:'b',type:'assistant',content:[{type:'text',text:'new'}]}],new Set(['a'])),'new'));
+test('surface OpenCode assistant errors instead of treating them as empty responses',()=>assert.throws(()=>extractAssistant([{id:'failed',type:'assistant',finish:'error',error:{message:'model not supported'},content:[]}],new Set()),/OpenCode assistant request failed: model not supported/));
 test('read access prevents path escape and symlink escape',async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-test-'));
  try{

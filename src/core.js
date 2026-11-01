@@ -1,21 +1,40 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {acquireLock} from './safety.js';
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
+export function workspaceRootForConfig(configPath){
+  const directory=path.dirname(configPath);
+  return path.basename(directory)==='.nightshift'?path.dirname(directory):directory;
+}
+export function resolveConfigPaths(config,workspaceRoot){
+  const resolveDirectory=directory=>path.resolve(workspaceRoot,directory);
+  const resolved={...config};
+  delete resolved.projectsRoot;
+  return {
+    ...resolved,
+    supervisor:{...resolved.supervisor,directory:resolveDirectory(resolved.supervisor.directory)},
+    tasks:resolved.tasks.map(task=>({...task,directory:resolveDirectory(task.directory)}))
+  };
+}
 export function validateConfig(c) {
-  if (!c || !Array.isArray(c.tasks) || !c.tasks.length) throw Error('tasks must be a nonempty array');
+  if (!c || !Array.isArray(c.tasks)) throw Error('tasks must be an array');
   if (!c.supervisor?.session || !c.supervisor?.directory) throw Error('supervisor.session and supervisor.directory required');
   if (!c.server?.url || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(c.server.url)) throw Error('server.url must be localhost');
   const ids = new Set();
   for (const t of c.tasks) {
-    if (!t.id || ids.has(t.id) || !t.session || !t.directory || !t.goal) throw Error('invalid/duplicate task: '+t.id);
+    if (!t.id || ids.has(t.id) || !t.directory || !t.goal || (t.session!=null&&typeof t.session!=='string')) throw Error('invalid/duplicate task: '+t.id);
+    if (t.title != null && (typeof t.title !== 'string' || !t.title.trim() || t.title.length > 120)) throw Error('task title must be a non-empty string of at most 120 characters');
     ids.add(t.id);
-    if (t.session === c.supervisor.session) throw Error('supervisor and worker sessions must differ');
-    if (!Number.isFinite(t.maxMinutes) || t.maxMinutes <= 0) throw Error('maxMinutes must be positive');
-    if (t.minMinutes != null && (t.minMinutes < 0 || t.minMinutes > t.maxMinutes)) throw Error('invalid minMinutes');
+    if (t.session && t.session === c.supervisor.session) throw Error('supervisor and worker sessions must differ');
+    if (t.maxMinutes != null && (!Number.isFinite(t.maxMinutes) || t.maxMinutes <= 0)) throw Error('maxMinutes must be positive');
+    if (t.minMinutes != null && (!Number.isFinite(t.minMinutes) || t.minMinutes < 0 || (t.maxMinutes != null && t.minMinutes > t.maxMinutes))) throw Error('invalid minMinutes');
+    if (t.priority != null && !Number.isFinite(t.priority)) throw Error('priority must be a number');
   }
-  if (new Set(c.tasks.map(t=>t.session)).size !== c.tasks.length) throw Error('developer sessions must be unique');
+  const sessions=c.tasks.map(t=>t.session).filter(Boolean);
+  if (new Set(sessions).size !== sessions.length) throw Error('developer sessions must be unique');
   if (c.tasks.some(t=>!path.isAbsolute(t.directory)) || !path.isAbsolute(c.supervisor.directory)) throw Error('directories must be absolute');
   return c;
 }
@@ -29,6 +48,7 @@ export function parseDecision(s) {
 export class OpenCode {
   constructor(server) {this.url=server.url.replace(/\/$/,'');this.password=process.env.OPENCODE_SERVER_PASSWORD ?? '';}
   async req(method, endpoint, directory, body, timeout=30000) {
+    if(!this.password)this.password=process.env.OPENCODE_PASSWORD??'';
     const url=new URL(this.url+endpoint);url.searchParams.set('directory',directory);
     const headers={'accept':'application/json'};
     if(body!==undefined) headers['content-type']='application/json';
@@ -37,11 +57,44 @@ export class OpenCode {
     if(!r.ok) throw Error(`${method} ${endpoint}: HTTP ${r.status} ${String(await r.text()).slice(0,400)}`);
     return r.status===204?null:r.json();
   }
-  session(id,dir){return this.req('GET',`/session/${encodeURIComponent(id)}`,dir);}
-  status(dir){return this.req('GET','/session/status',dir);}
-  messages(id,dir){return this.req('GET',`/session/${encodeURIComponent(id)}/message?limit=20`,dir);}
-  async prompt(id,dir,text,options={}){return this.req('POST',`/session/${encodeURIComponent(id)}/prompt_async`,dir,{parts:[{type:'text',text}],...options});}
-  abort(id,dir){return this.req('POST',`/session/${encodeURIComponent(id)}/abort`,dir,{});}
+  async session(id,dir){
+    const response=await this.req('GET',`/api/session/${encodeURIComponent(id)}`,dir);
+    if(!response?.data)throw Error('OpenCode returned an invalid session response');
+    return response.data;
+  }
+  async sessions(dir){
+    const response=await this.req('GET','/api/session?limit=100&order=desc',dir);
+    if(!Array.isArray(response?.data))throw Error('OpenCode returned an invalid session-list response');
+    return response.data;
+  }
+  async createSession(dir,title){
+    const response=await this.req('POST','/api/session',dir,{title});
+    if(!response?.data?.id||typeof response.data.id!=='string')throw Error('OpenCode returned an invalid created-session response');
+    return response.data;
+  }
+  async status(dir){
+    const response=await this.req('GET','/api/session/active',dir);
+    if(!response?.data||typeof response.data!=='object'||Array.isArray(response.data))throw Error('OpenCode returned an invalid active-session response');
+    if(Object.values(response.data).some(status=>status?.type!=='running'))throw Error('OpenCode returned an unknown active-session state');
+    return Object.fromEntries(Object.keys(response.data).map(id=>[id,{type:'busy'}]));
+  }
+  async messages(id,dir){
+    const response=await this.req('GET',`/api/session/${encodeURIComponent(id)}/message?limit=100&order=desc`,dir);
+    if(!Array.isArray(response?.data))throw Error('OpenCode returned an invalid session-message response');
+    return response.data.reverse();
+  }
+  prompt(id,dir,text){return this.req('POST',`/api/session/${encodeURIComponent(id)}/prompt`,dir,{text});}
+  setPermissions(id,dir,permissions){return this.req('PATCH',`/api/session/${encodeURIComponent(id)}`,dir,{permissions});}
+  async pendingInteractions(id,dir){
+    const sessionPath=`/api/session/${encodeURIComponent(id)}`;
+    const [permissions,forms]=await Promise.all([
+      this.req('GET',`${sessionPath}/permission`,dir),
+      this.req('GET',`${sessionPath}/form`,dir)
+    ]);
+    if(!Array.isArray(permissions?.data)||!Array.isArray(forms?.data))throw Error('OpenCode returned an invalid pending-interaction response');
+    return {permissions:permissions.data.length,forms:forms.data.length};
+  }
+  abort(id,dir){return this.req('POST',`/api/session/${encodeURIComponent(id)}/interrupt`,dir);}
   async waitIdle(id,dir,deadline,poll=2500) {
     let observedBusy=false;
     while(Date.now()<deadline){
@@ -65,8 +118,41 @@ export function gitEvidence(dir){
   return {branch:run(['branch','--show-current']).trim(),status:run(['status','--short']),diffstat:run(['diff','--stat']),diff:run(['diff','--no-ext-diff','--','.' ]).slice(0,12000)};
 }
 export function extractText(messages){return (Array.isArray(messages)?messages:[]).filter(x=>x.info?.role==='assistant').slice(-3).flatMap(x=>(x.parts??[]).filter(p=>p.type==='text').map(p=>p.text)).join('\n').slice(-12000);}
-export async function loadState(file){try{return JSON.parse(await fs.readFile(file,'utf8'));}catch(e){if(e.code==='ENOENT')return {tasks:{},events:[]};throw e;}}
+export async function loadState(file){try{return JSON.parse(await fs.readFile(file,'utf8'));}catch(e){if(e.code==='ENOENT')return {runId:null,startedAt:null,tasks:{},events:[]};throw e;}}
 export async function saveState(file,state){await fs.mkdir(path.dirname(file),{recursive:true});const temp=file+'.'+process.pid+'.tmp';await fs.writeFile(temp,JSON.stringify(state,null,2),{mode:0o600});await fs.rename(temp,file);}
 export function event(state,type,data={}){state.events.push({at:new Date().toISOString(),type,...data});state.events=state.events.slice(-500);}
-export function reviewPrompt(task,summary,evidence,iteration,elapsed){return `You are a skeptical engineering supervisor. Review ONLY the authorized task. You cannot create sessions or projects. Judge actual evidence, not agent confidence. If uncertain, request a concrete verification step. Do not recommend deployments or destructive commands.\nTASK: ${JSON.stringify({goal:task.goal,acceptance:task.acceptance??[],type:task.type??'implementation',minMinutes:task.minMinutes??0,maxMinutes:task.maxMinutes,elapsedMinutes:elapsed,iteration})}\nWORKER OUTPUT:\n${summary}\nGIT EVIDENCE:\n${JSON.stringify(evidence)}\nReturn ONLY JSON: {"action":"ACCEPT|REVISE|BLOCKED","reason":"...","instruction":"..."}. REVISE must contain a specific next instruction. BLOCKED if human judgment/permissions are needed. ACCEPT only with adequate evidence.`;}
-export function report(config,state){const lines=['# Nightshift handover',`Generated: ${new Date().toISOString()}`,''];for(const t of config.tasks){const x=state.tasks[t.id]??{};lines.push(`## ${t.id}`,`- Project: \`${t.directory}\``,`- OpenCode session: \`${t.session}\``,`- Status: **${x.status??'pending'}**`,`- Iterations: ${x.iterations??0}`,`- Active elapsed: ${Math.round((x.elapsedMs??0)/60000)} min`,`- Goal: ${t.goal}`,`- Last review: ${x.lastReason??'—'}`,'');}lines.push('## Recent events',...state.events.slice(-15).map(x=>`- ${x.at} ${x.type} ${x.task??''} ${x.message??''}`));return lines.join('\n')+'\n';}
+export function newRunState(){
+  const state={runId:randomUUID(),startedAt:new Date().toISOString(),tasks:{},events:[]};
+  event(state,'run_started',{runId:state.runId});
+  return state;
+}
+export async function startNewRun(stateFile,config){
+  const unlock=await acquireLock(stateFile+'.lock');
+  try{
+    const state=newRunState();
+    for(const task of config.tasks)state.tasks[task.id]={status:'pending',iterations:0,elapsedMs:0,recoveries:0};
+    await saveState(stateFile,state);
+    return state;
+  }finally{await unlock();}
+}
+export function reviewPrompt(task,summary,evidence,iteration,elapsed){return `You are a skeptical engineering supervisor. Review ONLY the authorized task. You cannot create sessions or projects. Judge actual evidence, not agent confidence. If uncertain, request a concrete verification step. Do not recommend deployments or destructive commands.\nTASK: ${JSON.stringify({title:task.title??task.id,description:task.goal,type:task.type??'implementation',minMinutes:task.minMinutes??0,maxMinutes:task.maxMinutes,elapsedMinutes:elapsed,iteration})}\nWORKER OUTPUT:\n${summary}\nGIT EVIDENCE:\n${JSON.stringify(evidence)}\nReturn ONLY JSON: {"action":"ACCEPT|REVISE|BLOCKED","reason":"...","instruction":"..."}. REVISE must contain a specific next instruction. BLOCKED if human judgment/permissions are needed. ACCEPT only with adequate evidence.`;}
+export function report(config,state){
+  const quote=value=>`'${String(value).replaceAll("'","'\\''")}'`;
+  const command=`opencode --session ${quote(config.supervisor.session)} ${quote(config.supervisor.directory)}`;
+  const taskTitles=new Map(config.tasks.map(task=>[task.id,task.title??task.id]));
+  const lines=['# Nightshift handover',`Generated: ${new Date().toISOString()}`,'',`Supervisor session: \`${config.supervisor.session}\``,`Supervisor directory: \`${config.supervisor.directory}\``,`OpenCode terminal command: ${command}`,''];
+  for(const t of config.tasks){
+    const x=state.tasks[t.id]??{};
+    lines.push(`## ${t.title??t.id}`,`- Project: \`${t.directory}\``,`- OpenCode session: \`${t.session??'created when run starts'}\``,`- Status: **${x.status??'pending'}**`,`- Priority: ${t.priority??100}`,`- Min time: ${t.minMinutes??'—'} min`,`- Max time: ${t.maxMinutes??'run limit'} min`,`- Active elapsed: ${Math.round((x.elapsedMs??0)/60000)} min`,`- Description: ${t.goal}`,`- Last review: ${x.lastReason??'—'}`,'');
+  }
+  lines.push('## Recent events',...state.events.slice(-15).map(x=>`- ${x.at} ${x.type} ${taskTitles.get(x.task)??''} ${x.message??''}`));
+  return lines.join('\n')+'\n';
+}
+export async function writeReport(config,state,file){
+  state.report={...(state.report??{}),generatedAt:new Date().toISOString()};
+  await fs.mkdir(path.dirname(file),{recursive:true});
+  const temporary=`${file}.${process.pid}.tmp`;
+  await fs.writeFile(temporary,report(config,state),{mode:0o600});
+  await fs.rename(temporary,file);
+  return state.report.generatedAt;
+}

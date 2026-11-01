@@ -37,7 +37,7 @@ export async function acquireLock(file){
 }
 export function runGit(root,args){
   return new Promise((resolve,reject)=>{
-    const p=spawn('git',['-C',root,'--no-pager',...args],{stdio:['ignore','pipe','pipe'],env:{...process.env,GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0'}});
+    const p=spawn('git',['-C',root,'--no-pager',...args],{stdio:['ignore','pipe','pipe'],env:{...process.env,GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0',LC_ALL:'C'}});
     let out='',err='';const cap=(s,v)=>s.length<MAX_READ?s+v.slice(0,MAX_READ-s.length):s;
     p.stdout.on('data',b=>out=cap(out,b.toString()));p.stderr.on('data',b=>err=cap(err,b.toString()));
     const timer=setTimeout(()=>p.kill('SIGKILL'),10000);
@@ -46,8 +46,16 @@ export function runGit(root,args){
   });
 }
 export async function evidence(root){
+  try{
+    await runGit(root,['rev-parse','--show-toplevel']);
+  }catch(error){
+    if(error instanceof Error&&/fatal: not a git repository/i.test(error.message)){
+      return {repository:false,note:'This project is not a Git repository; status, diff, and commit history are unavailable.'};
+    }
+    throw error;
+  }
   const [status,diff,log]=await Promise.all([
     runGit(root,['status','--short']),runGit(root,['diff','--no-ext-diff','--','.' ]),runGit(root,['log','-3','--format=%h %s'])
   ]);
-  return {status,diff,log};
+  return {repository:true,status,diff,log};
 }

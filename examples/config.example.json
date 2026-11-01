@@ -1,11 +1,11 @@
 {
   "server": {"url": "http://127.0.0.1:4096"},
-  "supervisor": {"session": "ses_supervisor_existing", "directory": "/home/you/nightshift"},
+  "supervisor": {"session": "ses_supervisor_existing", "directory": ".nightshift/supervisor"},
   "maxRunMinutes": 120,
   "pollMs": 3000,
   "maxReadRounds": 4,
   "watchdog": {"idleGraceMs": 3000, "emptyResponseGraceMs": 15000, "busyNoProgressMs": 900000, "maxRecoveries": 2},
   "tasks": [
-    {"id": "task-1", "session": "ses_developer_existing", "directory": "/home/you/projects/example", "goal": "Complete the agreed change and verify it", "acceptance": ["Tests pass"], "priority": 1, "maxMinutes": 90, "maxIterations": 4}
+    {"id": "task-1", "title": "Complete the agreed change", "session": "ses_developer_existing", "directory": "example", "goal": "Describe the work and verification expectations here.", "priority": 1}
   ]
 }

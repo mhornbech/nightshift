@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Nightshift</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">NIGHTSHIFT</a>
+    <span id="workspace-path" class="workspace-path" aria-label="Workspace-sti"></span>
+    <div class="top-actions">
+      <span id="connection" class="connection"><i></i> Forbinder</span>
+      <button id="refresh" class="button button-quiet">Opdatér</button>
+    </div>
+  </header>
+  <main>
+    <section class="intro">
+      <div class="run-card">
+        <div class="run-indicator"><i id="run-indicator"></i><span id="run-label">Henter status</span></div>
+        <div class="button-row">
+          <button id="run-toggle" class="button button-primary">Start Nightshift</button>
+          <button id="new-run" class="button button-secondary">Nulstil</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-heading">
+        <h2>Opgaver</h2>
+        <div class="heading-actions"><span id="task-count" class="count">—</span><button id="add-task" class="button button-secondary">Tilføj opgave</button></div>
+      </div>
+      <div class="task-browser">
+        <div id="tasks" class="task-list"><div class="empty">Henter projekter…</div></div>
+        <aside id="task-details" class="task-details" aria-live="polite"></aside>
+      </div>
+    </section>
+
+    <section class="section activity-section">
+      <div class="section-heading">
+        <h2>Aktivitetslog</h2>
+        <span id="activity-count" class="count">0 hændelser</span>
+      </div>
+      <ol id="activity-list" class="activity-list" aria-label="Seneste aktivitet"></ol>
+    </section>
+
+    <div id="notice" class="notice" role="status" hidden></div>
+  </main>
+</body>
+</html>
