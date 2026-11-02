@@ -8,6 +8,23 @@ import {safeRead,safeList,validateReadRequest,acquireLock} from '../src/safety.j
 import {parseSupervisor,activeSessions,extractAssistant,Nightshift} from '../src/engine.js';
 import {OpenCode,resolveConfigPaths,validateConfig,workspaceRootForConfig} from '../src/core.js';
 const config={server:{url:'http://127.0.0.1:4096'},supervisor:{session:'super',directory:'/tmp/super'},tasks:[{id:'one',session:'dev',directory:'/tmp/dev',goal:'fix',maxMinutes:2}]};
+test('supervisor can read beyond the former round limit but stops at its deadline',async t=>{
+ const directory=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-review-'));
+ t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+ let now=0,calls=0;
+ const n=new Nightshift(config,{}, {},()=>now);
+ n.readForSupervisor=async()=>({text:'evidence'});
+ n.call=async()=>JSON.stringify(++calls<=6?{action:'READ_FILE',path:'example.txt'}:{action:'ACCEPT',reason:'Verified'});
+ const task={...config.tasks[0],directory};
+ assert.equal((await n.review(task,'done',100,1)).action,'ACCEPT');
+ assert.equal(calls,7);
+ calls=0;
+ n.call=async()=>{calls++;now=100;return JSON.stringify({action:'READ_FILE',path:'example.txt'});};
+ const expired=await n.review(task,'done',100,1);
+ assert.equal(expired.action,'BLOCKED');
+ assert.match(expired.reason,/time budget/);
+ assert.equal(calls,1);
+});
 test('OpenCode client accepts the documented OPENCODE_PASSWORD variable',async t=>{
  const priorPassword=process.env.OPENCODE_PASSWORD,priorServerPassword=process.env.OPENCODE_SERVER_PASSWORD;
  process.env.OPENCODE_PASSWORD='local-test-password';delete process.env.OPENCODE_SERVER_PASSWORD;

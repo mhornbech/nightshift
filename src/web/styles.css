@@ -54,10 +54,6 @@ h2 { font:600 17px var(--display); margin:0; }
 .task-card.drop-target { border-top:2px solid var(--lime); }
 .task-top { display:flex; justify-content:space-between; align-items:center; gap:12px; }
 .task-leading { display:flex; align-items:center; gap:8px; min-width:0; }
-.drag-handle { border:0; background:transparent; color:var(--muted); padding:1px 3px; font-size:15px; line-height:1; cursor:grab; user-select:none; }
-.drag-handle:active { cursor:grabbing; }
-.drag-handle:disabled { cursor:not-allowed; }
-.task-order { color:var(--muted); font:10px var(--mono); min-width:12px; }
 .task-id { color:var(--muted); font:10px var(--mono); letter-spacing:.07em; overflow-wrap:anywhere; }
 .task-title { min-width:0; color:var(--text); font:600 11px var(--sans); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .badge { border:1px solid var(--line); border-radius:20px; padding:3px 7px; color:var(--muted); text-transform:uppercase; font:9px var(--mono); white-space:nowrap; }
@@ -122,3 +118,6 @@ textarea.details-input { resize:vertical; line-height:1.45; }
   .activity-item { grid-template-columns:1fr; gap:4px; }
   .section { padding-bottom:22px; }
 }
+
+.task-card[draggable="true"] { cursor:grab; }
+.task-card[draggable="true"]:active { cursor:grabbing; }

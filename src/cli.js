@@ -2,10 +2,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {validateConfig,resolveConfigPaths,workspaceRootForConfig,loadState,report,startNewRun} from './core.js';
+import {OpenCode,validateConfig,resolveConfigPaths,workspaceRootForConfig,loadState,report,startNewRun} from './core.js';
 import {Nightshift} from './engine.js';
 import {createDashboardServer,startOpenCodeServer} from './web.js';
-const command=process.argv[2]??'help';
+import {initializeConfig} from './bootstrap.js';
+const command=process.argv[2]??'ui';
 const configPath=path.resolve(process.env.NIGHTSHIFT_CONFIG??'.nightshift/config.json');
 const statePath=path.resolve(process.env.NIGHTSHIFT_STATE??'.nightshift/state.json');
 const paths={state:statePath,report:path.resolve(process.env.NIGHTSHIFT_REPORT??'.nightshift/handover.md'),taskEdits:`${statePath}.task-edits`};
@@ -40,8 +41,29 @@ function watchTaskEdits(ns){
  while(pendingTaskEditSignals>0){pendingTaskEditSignals--;taskEditHandler();}
 }
 async function main(){
- if(command==='help'){console.log('Nightshift v0.2: ui | check | status | once | run | new-run | report\nLive prompts require NIGHTSHIFT_LIVE=1.');return;}
- const configData=JSON.parse(await fs.readFile(configPath,'utf8'));
+ const packageData=JSON.parse(await fs.readFile(new URL('../package.json',import.meta.url),'utf8'));
+ if(process.argv.slice(2).some(argument=>argument==='--version'||argument==='-v')){console.log(`nightshift ${packageData.version}`);return;}
+ if(command==='help'||command==='--help'||command==='-h'){console.log(`Nightshift ${packageData.version}: ui | check | status | once | run | new-run | report\nWith no command, initialize this workspace and start the dashboard.\nLive prompts require NIGHTSHIFT_LIVE=1.`);return;}
+ let openCodeServer;
+ let configData;
+ try{configData=JSON.parse(await fs.readFile(configPath,'utf8'));}
+ catch(error){
+  if(error.code!=='ENOENT'||command!=='ui')throw error;
+  const requestedPort=Number(process.env.NIGHTSHIFT_UI_PORT??4173);
+  if(!Number.isInteger(requestedPort)||requestedPort<0||requestedPort>65535)throw Error('UI port must be an integer between 0 and 65535');
+  const defaults={server:{url:process.env.NIGHTSHIFT_SERVER_URL??'http://127.0.0.1:4096'}};
+  openCodeServer=await startOpenCodeServer(defaults.server);
+  try{
+   const serverConfig={...defaults.server,url:openCodeServer.url};
+   if(openCodeServer.password)serverConfig.password=openCodeServer.password;
+   configData=await initializeConfig(configPath,workspaceRootForConfig(configPath),new OpenCode(serverConfig));
+  }catch(initializationError){
+   await openCodeServer.stop();
+   throw initializationError;
+  }
+  console.log(`Initialized workspace configuration: ${configPath}`);
+  console.log(`Created supervisor session: ${configData.supervisor.session}`);
+ }
  if(process.env.NIGHTSHIFT_SERVER_URL)configData.server.url=process.env.NIGHTSHIFT_SERVER_URL;
  const workspaceRoot=workspaceRootForConfig(configPath);
  const config=validateConfig(resolveConfigPaths(configData,workspaceRoot));
@@ -49,7 +71,7 @@ async function main(){
  if(command==='ui'){
   const parsedPort=Number(process.env.NIGHTSHIFT_UI_PORT??config.ui?.port??4173);
   if(!Number.isInteger(parsedPort)||parsedPort<0||parsedPort>65535)throw Error('UI port must be an integer between 0 and 65535');
-  const openCodeServer=await startOpenCodeServer(config.server);
+  openCodeServer??=await startOpenCodeServer(config.server);
   config.server.url=openCodeServer.url;
   if(openCodeServer.password)config.server.password=openCodeServer.password;
   const ui=createDashboardServer({config,configPath,paths,cliPath:fileURLToPath(import.meta.url),openCodeServer,port:parsedPort});

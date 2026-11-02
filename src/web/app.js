@@ -73,6 +73,37 @@ async function post(path,body={}){
  return data;
 }
 
+function shellQuote(value){
+ return "'"+String(value).replaceAll("'","'\"'\"'")+"'";
+}
+
+async function copySessionCommand(entry){
+ if(!entry?.session)return;
+ const command=`opencode --session ${shellQuote(entry.session)} ${shellQuote(entry.directory)}`;
+ try{
+  await navigator.clipboard.writeText(command);
+  showNotice('OpenCode-kommando kopieret. Indsæt den i terminalen.');
+ }catch{
+  window.prompt('Kopiér kommandoen til terminalen:',command);
+ }
+}
+
+function sessionCopyButton(entry){
+ const button=element('button','button button-quiet');
+ const icon=element('span','','>_');
+ icon.setAttribute('aria-hidden','true');
+ button.append(icon);
+ button.type='button';
+ button.disabled=!entry.session;
+ button.title=entry.session?'Kopiér kommando til denne OpenCode-session':'Sessionen oprettes ved arbejdsstart';
+ button.setAttribute('aria-label',button.title);
+ button.addEventListener('click',event=>{
+  event.stopPropagation();
+  void copySessionCommand(entry);
+ });
+ return button;
+}
+
 function renderTasks(data,refreshDetails=false){
  const container=byId('tasks');
  container.replaceChildren();
@@ -98,32 +129,36 @@ function renderTasks(data,refreshDetails=false){
   card.tabIndex=0;
   card.setAttribute('aria-label',`Vælg opgave ${taskTitle}`);
   card.classList.toggle('selected',task.id===selectedTaskId);
-  card.addEventListener('click',event=>{if(!event.target.closest('.drag-handle'))selectTask(task.id);});
+  card.addEventListener('click',()=>selectTask(task.id));
   card.addEventListener('keydown',event=>{
    if(event.target===card&&(event.key==='Enter'||event.key===' ')){event.preventDefault();selectTask(task.id);}
   });
   const top=element('div','task-top');
   const leading=element('div','task-leading');
-  const handle=element('button','drag-handle','⠿');
-  handle.type='button';
-  handle.draggable=!isBusy&&!task.isDraft;
-  handle.disabled=isBusy||Boolean(task.isDraft);
-  handle.setAttribute('aria-label',`Træk for at ændre prioriteten for ${taskTitle}`);
-  handle.title=isBusy?'Kan ikke ændre rækkefølge under kørsel':`Træk eller brug piletaster for at ændre prioritet for ${taskTitle}`;
-  handle.addEventListener('keydown',event=>{
-   if(event.key!=='ArrowUp'&&event.key!=='ArrowDown')return;
+  card.draggable=!isBusy&&!task.isDraft;
+  card.title=isBusy?'Kan ikke ændre rækkefølge under kørsel':'Træk for at ændre rækkefølge. Brug Alt + piletaster med tastaturet.';
+  card.addEventListener('keydown',event=>{
+   if(event.target!==card||!card.draggable||!event.altKey||!['ArrowUp','ArrowDown'].includes(event.key))return;
    event.preventDefault();
    const destination=orderedTasks[index+(event.key==='ArrowUp'?-1:1)];
-   if(destination)void reorderTasks(task.id,destination.id,event.key==='ArrowDown');
+   if(destination&&!destination.isDraft)void reorderTasks(task.id,destination.id,event.key==='ArrowDown');
   });
-  handle.addEventListener('dragstart',event=>{
+  card.addEventListener('dragstart',event=>{
+   if(!card.draggable||event.target.closest('button')){event.preventDefault();return;}
    draggedTaskId=task.id;
    event.dataTransfer.setData('text/plain',task.id);
    event.dataTransfer.effectAllowed='move';
    card.classList.add('dragging');
   });
-  handle.addEventListener('dragend',()=>{draggedTaskId=null;card.classList.remove('dragging');});
-  leading.append(handle,element('span','task-order',String(index+1)),element('span','task-title',taskTitle));
+  card.addEventListener('dragend',()=>{
+   draggedTaskId=null;
+   card.classList.remove('dragging');
+   container.querySelectorAll('.drop-target').forEach(node=>node.classList.remove('drop-target'));
+  });
+  const sessionButton=sessionCopyButton(task);
+  sessionButton.addEventListener('mousedown',event=>event.stopPropagation());
+  sessionButton.addEventListener('dragstart',event=>{event.preventDefault();event.stopPropagation();});
+  leading.append(sessionButton,element('span','task-title',taskTitle));
   top.append(leading);
   card.addEventListener('dragover',event=>{if(draggedTaskId){event.preventDefault();event.dataTransfer.dropEffect='move';}});
   card.addEventListener('dragenter',()=>{if(draggedTaskId)card.classList.add('drop-target');});
@@ -135,7 +170,7 @@ function renderTasks(data,refreshDetails=false){
    draggedTaskId=null;
    card.classList.remove('dragging');
    const after=event.clientY>card.getBoundingClientRect().top+card.offsetHeight/2;
-   if(from&&from!==task.id)void reorderTasks(from,task.id,after);
+   if(!isBusy&&!task.isDraft&&from&&from!==task.id)void reorderTasks(from,task.id,after);
   });
   const status=task.isDraft?'pending':state.status??'pending';
   card.append(top,element('span',`badge ${status}`,task.isDraft?'Ikke gemt':taskStatusLabels[status]??'Ukendt status'),element('p','task-goal',task.goal|| (task.isDraft?'Udfyld titel og beskrivelse i panelet.':'')));
@@ -407,18 +442,21 @@ function render(data){
  toggle.classList.toggle('button-danger',data.runtime.running||data.runtime.starting);
  toggle.disabled=data.runtime.starting||data.runtime.stopping;
  byId('new-run').disabled=data.runtime.running||data.runtime.starting||data.runtime.stopping;
+ byId('copy-supervisor').disabled=!data.config.supervisor?.session;
 }
 
 async function refresh(refreshDetails=false){
+ if(draggedTaskId)return;
  try{
   const response=await fetch('/api/dashboard',{cache:'no-store'});
   const data=await response.json();
   if(!response.ok)throw Error(data.error??'Dashboard kunne ikke indlæses');
+  if(draggedTaskId)return;
   render(data);
   try{
    if(data.openCode.connected){
     await loadTaskSessionTitles(data.config.tasks);
-    renderTasks(data,refreshDetails);
+    if(!draggedTaskId)renderTasks(data,refreshDetails);
    }else if(refreshDetails){
     renderTasks(data,true);
    }
@@ -514,6 +552,7 @@ async function deleteTask(id){
 
 byId('refresh').addEventListener('click',()=>{sessionTitles.clear();projectSessions.clear();refresh(true);});
 byId('add-task').addEventListener('click',()=>void addTaskDraft());
+byId('copy-supervisor').addEventListener('click',()=>void copySessionCommand(currentData?.config.supervisor));
 
 byId('run-toggle').addEventListener('click',async()=>{
  if(currentData?.runtime.running){
