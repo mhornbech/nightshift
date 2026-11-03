@@ -123,9 +123,13 @@ export class Nightshift {
   throw Error('Run budget reached while waiting for OpenCode sessions to become idle');
  }
  async ensureSupervisorReadOnly(){
+  const {session:sessionId,directory}=this.config.supervisor;
+  const model=this.config.defaultModel??await this.oc.defaultModel(directory);
+  await this.oc.setModel(sessionId,directory,model);
   const permissions=[{action:'*',resource:'*',effect:'deny'}];
   await this.oc.setPermissions(this.config.supervisor.session,this.config.supervisor.directory,permissions);
   const session=await this.oc.session(this.config.supervisor.session,this.config.supervisor.directory);
+  if(session.model?.id!==model.id||session.model?.providerID!==model.providerID)throw Error('OpenCode did not persist the supervisor default model');
   if(!Array.isArray(session.permissions)||!session.permissions.some(p=>p.action==='*'&&p.resource==='*'&&p.effect==='deny'))throw Error('OpenCode did not persist the supervisor deny-all tool permissions');
  }
  async call(entry,prompt,deadline,{supervisor=false,allowStop=false}={}){

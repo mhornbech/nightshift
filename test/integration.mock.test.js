@@ -17,15 +17,19 @@ async function setup(t,behavior){
  await fs.writeFile(path.join(project,'calculator.js'),'export function add(a,b) { return a-b; }\n');
  await fs.writeFile(path.join(project,'SECRET.env'),'private-token');
  git(project,'init','-q');git(project,'add','.');git(project,'-c','user.name=Test','-c','user.email=test@example.org','commit','-qm','initial');
- const calls=[],messages={dev:[],sup:[]};let seq=0,devTurns=0,supTurns=0,supPermissions=[],active={};
+ const calls=[],messages={dev:[],sup:[]};let seq=0,devTurns=0,supTurns=0,supPermissions=[],active={},supModel=null;
  const server=http.createServer(async(req,res)=>{
   let body='';for await(const chunk of req)body+=chunk;
   const url=new URL(req.url,'http://localhost');const parts=url.pathname.split('/').filter(Boolean);
   const send=(obj,status=200)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(obj))};
   const id=parts[2];
+  if(url.pathname==='/api/model/default')return send({data:{id:'default',providerID:'test'}});
+  if(parts[3]==='model'&&req.method==='POST'){
+   assert.equal(id,'sup');supModel=JSON.parse(body).model;return send({},204);
+  }
   if(parts[0]!=='api'||parts[1]!=='session')return send({error:'missing'},404);
   if(parts[2]==='active'&&req.method==='GET')return send({data:active});
-  if(parts.length===3&&req.method==='GET')return send({data:{id,permissions:id==='sup'?supPermissions:[]}});
+  if(parts.length===3&&req.method==='GET')return send({data:{id,model:id==='sup'?supModel:null,permissions:id==='sup'?supPermissions:[]}});
   if(parts.length===3&&req.method==='PATCH'){
    if(id==='sup')supPermissions=JSON.parse(body).permissions;
    return send({data:{}});
@@ -53,7 +57,7 @@ async function setup(t,behavior){
  t.after(()=>new Promise(resolve=>server.close(resolve)));
  const config={server:{url:`http://127.0.0.1:${server.address().port}`},supervisor:{session:'sup',directory:supervisor},pollMs:20,maxRunMinutes:1,watchdog:{idleGraceMs:1,emptyResponseGraceMs:40,maxRecoveries:1},tasks:[{id:'fix-calculator',session:'dev',directory:project,goal:'Fix addition',acceptance:['add(2,3) returns 5'],priority:1,maxMinutes:1,maxIterations:3}]};
  const paths={state:path.join(root,'state.json'),report:path.join(root,'report.md')};
- return {root,project,config,paths,calls,getSupPermissions:()=>supPermissions,getSupMessages:()=>messages.sup,setActive:value=>active=value,run:(clock,options={})=>new Nightshift(config,paths,undefined,clock).run({once:true,...options})};
+ return {root,project,config,paths,calls,getSupPermissions:()=>supPermissions,getSupModel:()=>supModel,getSupMessages:()=>messages.sup,setActive:value=>active=value,run:(clock,options={})=>new Nightshift(config,paths,undefined,clock).run({once:true,...options})};
 }
 
 test('critical review rejects incomplete implementation, requests revision, accepts verified fix',async t=>{
@@ -125,9 +129,11 @@ test('saving a running task does not restart it and supervisor uses the updated 
  let active=false,releaseFirstPrompt,started;
  const firstPromptStarted=new Promise(resolve=>{started=resolve;});
  const firstPromptGate=new Promise(resolve=>{releaseFirstPrompt=resolve;});
- let firstPrompt=true,permissions=[];
+ let firstPrompt=true,permissions=[],supervisorModel=null;
  const oc={
-  session:async id=>({id,permissions:id==='sup'?permissions:[]}),
+  defaultModel:async()=>({id:'default',providerID:'test'}),
+  setModel:async(_id,_dir,model)=>{supervisorModel=model;},
+  session:async id=>({id,model:supervisorModel,permissions:id==='sup'?permissions:[]}),
   status:async()=>active?{dev:{type:'busy'}}:{},
   pendingInteractions:async()=>({permissions:0,forms:0}),
   messages:async id=>messages[id],
@@ -176,9 +182,11 @@ test('explicit restart aborts active generation and uses saved task details',asy
  let active=false,releaseFirstPrompt,started;
  const firstPromptStarted=new Promise(resolve=>{started=resolve;});
  const firstPromptGate=new Promise(resolve=>{releaseFirstPrompt=resolve;});
- let firstPrompt=true,permissions=[];
+ let firstPrompt=true,permissions=[],supervisorModel=null;
  const oc={
-  session:async id=>({id,permissions:id==='sup'?permissions:[]}),
+  defaultModel:async()=>({id:'default',providerID:'test'}),
+  setModel:async(_id,_dir,model)=>{supervisorModel=model;},
+  session:async id=>({id,model:supervisorModel,permissions:id==='sup'?permissions:[]}),
   status:async()=>active?{dev:{type:'busy'}}:{},
   pendingInteractions:async()=>({permissions:0,forms:0}),
   messages:async id=>messages[id],
@@ -324,4 +332,31 @@ test('OpenCode active-session response maps running sessions to busy',async t=>{
  h.setActive({'ses_external':{type:'running'}});
  const ns=new Nightshift(h.config,h.paths);
  assert.deepEqual(await ns.oc.status(h.project),{'ses_external':{type:'busy'}});
+});
+
+
+test('supervisor follows the Nightshift default for reviews and handover',async t=>{
+ const first={id:'selected',providerID:'custom'};
+ const second={id:'next',providerID:'custom'};
+ const h=await setup(t,{
+  developer:async()=> 'Completed.',
+  supervisor:async({turn})=>{
+   assert.deepEqual(h.getSupModel(),turn===1?first:second);
+   if(turn===1){h.config.defaultModel=second;return JSON.stringify({action:'ACCEPT',reason:'Verified'});}
+   return '# Handover';
+  }
+ });
+ h.config.defaultModel=first;
+ h.config.supervisor.model={id:'old',providerID:'previous'};
+ await h.run(undefined,{handover:true});
+ assert.equal(h.calls.filter(call=>call.id==='sup').length,2);
+});
+
+test('supervisor uses the OpenCode default when Nightshift has none',async t=>{
+ const h=await setup(t,{developer:async()=> 'Completed.',supervisor:async()=>{
+  assert.deepEqual(h.getSupModel(),{id:'default',providerID:'test'});
+  return JSON.stringify({action:'ACCEPT',reason:'Verified'});
+ }});
+ await h.run();
+ assert.equal(h.calls.filter(call=>call.id==='sup').length,1);
 });

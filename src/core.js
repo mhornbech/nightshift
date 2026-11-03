@@ -69,6 +69,13 @@ export class OpenCode {
     if(!Array.isArray(response?.data))throw Error('OpenCode returned an invalid session-list response');
     return response.data;
   }
+  async defaultModel(dir){
+    const response=await this.req('GET','/api/model/default',dir);
+    const model=response?.data;
+    if(!model?.id||!model?.providerID)throw Error('OpenCode has no available default model');
+    return {id:model.id,providerID:model.providerID};
+  }
+  setModel(id,dir,model){return this.req('POST',`/api/session/${encodeURIComponent(id)}/model`,dir,{model});}
   async models(dir){
     const response=await this.req('GET','/api/model',dir);
     if(!Array.isArray(response?.data))throw Error('OpenCode returned an invalid model-list response');
