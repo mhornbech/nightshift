@@ -2,6 +2,8 @@
 
 Local, sequential OpenCode supervisor for Linux. Uses your existing OpenCode sessions and whichever model provider OpenCode is configured to use. **Not yet certified for unattended overnight operation.**
 
+The task editor offers model selection from OpenCode's available chat models when **Create new at work start** is selected. The standard model selector beside the run status saves a workspace default in Nightshift. A task-specific model overrides this default; leaving both unset lets OpenCode choose. The workspace default can be changed while Nightshift is stopped and applies only to newly created developer sessions. Existing sessions keep their own model and show a locked model field. The selected model is saved with the task and sent only when its developer session is created at explicit live start.
+
 ## Features implemented
 
 - Sequential developer → supervisor → developer review cycle. Existing developer sessions are reused; a missing task session is created only when the user explicitly starts a live run. Projects are never created.

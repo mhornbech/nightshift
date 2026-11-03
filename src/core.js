@@ -23,10 +23,12 @@ export function validateConfig(c) {
   if (!c || !Array.isArray(c.tasks)) throw Error('tasks must be an array');
   if (!c.supervisor?.session || !c.supervisor?.directory) throw Error('supervisor.session and supervisor.directory required');
   if (!c.server?.url || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(c.server.url)) throw Error('server.url must be localhost');
+  if(c.defaultModel!=null&&(!c.defaultModel.id||typeof c.defaultModel.id!=='string'||!c.defaultModel.providerID||typeof c.defaultModel.providerID!=='string'))throw Error('invalid default model');
   const ids = new Set();
   for (const t of c.tasks) {
     if (!t.id || ids.has(t.id) || !t.directory || !t.goal || (t.session!=null&&typeof t.session!=='string')) throw Error('invalid/duplicate task: '+t.id);
     if (t.title != null && (typeof t.title !== 'string' || !t.title.trim() || t.title.length > 120)) throw Error('task title must be a non-empty string of at most 120 characters');
+    if(t.model!=null&&(!t.model.id||typeof t.model.id!=='string'||!t.model.providerID||typeof t.model.providerID!=='string'))throw Error('invalid task model');
     ids.add(t.id);
     if (t.session && t.session === c.supervisor.session) throw Error('supervisor and worker sessions must differ');
     if (t.maxMinutes != null && (!Number.isFinite(t.maxMinutes) || t.maxMinutes <= 0)) throw Error('maxMinutes must be positive');
@@ -67,8 +69,13 @@ export class OpenCode {
     if(!Array.isArray(response?.data))throw Error('OpenCode returned an invalid session-list response');
     return response.data;
   }
-  async createSession(dir,title){
-    const response=await this.req('POST','/api/session',dir,{title});
+  async models(dir){
+    const response=await this.req('GET','/api/model',dir);
+    if(!Array.isArray(response?.data))throw Error('OpenCode returned an invalid model-list response');
+    return response.data.filter(model=>model.enabled!==false&&(!model.type||model.type==='chat'));
+  }
+  async createSession(dir,title,model){
+    const response=await this.req('POST','/api/session',dir,{title,...(model?{model}:{})});
     if(!response?.data?.id||typeof response.data.id!=='string')throw Error('OpenCode returned an invalid created-session response');
     return response.data;
   }

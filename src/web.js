@@ -39,6 +39,7 @@ async function listProjects(root,config){
 async function persistConfig(configPath,config){
  const current=JSON.parse(await fs.readFile(configPath,'utf8'));
  const workspaceRoot=workspaceRootForConfig(configPath);
+ current.defaultModel=config.defaultModel??null;
  current.tasks=config.tasks.map(task=>({...task,directory:path.relative(workspaceRoot,task.directory)||'.'}));
  delete current.projectsRoot;
  const normalized={
@@ -56,7 +57,12 @@ export async function assignMissingSessions(config,configPath,oc,state){
  for(const task of config.tasks){
   const taskState=state?.tasks?.[task.id];
   if(task.session||['accepted','blocked','budget_exhausted','needs_human_review'].includes(taskState?.status))continue;
-  const created=await oc.createSession(task.directory,`Nightshift: ${task.title??task.id}`);
+  const model=task.model??config.defaultModel;
+  if(model){
+   const models=await oc.models(task.directory);
+   if(!models.some(item=>item.id===model.id&&item.providerID===model.providerID))throw Error(`Selected model is not available for task ${task.id}`);
+  }
+  const created=await oc.createSession(task.directory,`Nightshift: ${task.title??task.id}`,model);
   task.session=created.id;
   await persistConfig(configPath,config);
  }
@@ -82,7 +88,10 @@ function validateTaskInput(input,existing,projects){
  if(minMinutes!==null&&maxMinutes!==null&&minMinutes>maxMinutes)throw requestError(400,'Maximum minutes must be at least the minimum');
  const session=input.session===''||input.session==null?null:String(input.session);
  if(session&&existing.some(task=>task.id!==input.originalId&&task.session===session))throw requestError(409,`OpenCode session "${session}" is already assigned to another task`);
- return {id,title,directory,goal,priority,minMinutes,maxMinutes,session};
+ const model=input.model??null;
+ if(model!==null&&(!model||typeof model!=='object'||typeof model.id!=='string'||!model.id||typeof model.providerID!=='string'||!model.providerID||Object.keys(model).some(key=>!['id','providerID'].includes(key))))throw requestError(400,'Invalid model selection');
+ if(session&&model)throw requestError(400,'Model is locked to the existing session');
+ return {id,title,directory,goal,priority,minMinutes,maxMinutes,session,...(model?{model}:{})};
 }
 
 function authHeaders(password){
@@ -246,7 +255,8 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
     respond(200,{
      workspaceRoot,
      config:{
-      tasks:config.tasks.map(({id,title,goal,directory,session,priority,minMinutes,maxMinutes})=>({id,title:title??id,goal,directory,projectPath:path.relative(workspaceRoot,directory)||'.',session,priority:priority??100,minMinutes:minMinutes??null,maxMinutes:maxMinutes??null})),
+      defaultModel:config.defaultModel??null,
+      tasks:config.tasks.map(({id,title,goal,directory,session,model,priority,minMinutes,maxMinutes})=>({id,title:title??id,goal,directory,projectPath:path.relative(workspaceRoot,directory)||'.',session,model:model??null,priority:priority??100,minMinutes:minMinutes??null,maxMinutes:maxMinutes??null})),
       supervisor:{session:config.supervisor.session,directory:config.supervisor.directory}
      },
      projects:projects.map(project=>({...project,relativePath:path.relative(workspaceRoot,project.directory)||'.'})),
@@ -255,14 +265,18 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
      runtime:{...runtime}
     });return;
    }
-   if(req.method==='GET'&&url.pathname==='/api/sessions'){
-    const directory=url.searchParams.get('directory');
+   if(req.method==='GET'&&['/api/sessions','/api/models'].includes(url.pathname)){
+    const directory=url.searchParams.get('directory')??(url.pathname==='/api/models'?workspaceRootForConfig(configPath):null);
     const workspaceRoot=workspaceRootForConfig(configPath);
     const projects=await listProjects(workspaceRoot,config);
-    if(!projects.some(project=>project.directory===directory))throw requestError(400,'Choose an approved project directory');
+    if(!(url.pathname==='/api/models'&&directory===workspaceRoot)&&!projects.some(project=>project.directory===directory))throw requestError(400,'Choose an approved project directory');
     if(!openCodeServer||!(await openCodeServer.status()).connected)throw requestError(503,'OpenCode server is not available');
+    if(url.pathname==='/api/models'){
+     const models=await oc.models(directory);
+     respond(200,{models:models.map(model=>({id:model.id,providerID:model.providerID,name:model.name}))});return;
+    }
     const sessions=await oc.sessions(directory);
-    respond(200,{sessions:sessions.map(session=>({id:session.id,title:session.title??'Untitled session',updatedAt:session.time?.updated??null}))});return;
+    respond(200,{sessions:sessions.map(session=>({id:session.id,title:session.title??'Untitled session',updatedAt:session.time?.updated??null,model:session.model??null}))});return;
    }
    if(['POST','PUT','DELETE'].includes(req.method)&&url.pathname.startsWith('/api/')){
     if(req.headers.origin!==`http://${host}`){respond(403,{error:'Same-origin request required'});return;}
@@ -273,6 +287,22 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
      if(raw.length>MAX_BODY){respond(413,{error:'Request body too large'});return;}
     }
     const body=raw?JSON.parse(raw):{};
+    if(url.pathname==='/api/settings'&&req.method==='POST'){
+     if(runtime.running||runtime.starting||runtime.stopping)throw requestError(409,'Stop Nightshift before changing the default model');
+     const unlock=await acquireLock(paths.state+'.lock');
+     try{
+      if(runtime.running||runtime.starting||runtime.stopping)throw requestError(409,'Stop Nightshift before changing the default model');
+      const model=body.defaultModel??null;
+      if(model!==null){
+       if(typeof model!=='object'||typeof model.id!=='string'||typeof model.providerID!=='string'||Object.keys(model).some(key=>!['id','providerID'].includes(key)))throw requestError(400,'Invalid default model');
+       const models=await oc.models(workspaceRootForConfig(configPath));
+       if(!models.some(item=>item.id===model.id&&item.providerID===model.providerID))throw requestError(400,'Selected model is not available');
+      }
+      await persistConfig(configPath,{...config,defaultModel:model});
+      config.defaultModel=model;
+      respond(200,{defaultModel:model});return;
+     }finally{await unlock();}
+    }
     const taskCollection=url.pathname==='/api/tasks';
     const restartMatch=url.pathname.match(/^\/api\/tasks\/([^/]+)\/restart$/);
     const taskItem=url.pathname.startsWith('/api/tasks/')&&!restartMatch;
@@ -313,6 +343,10 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
       if(taskCollection){
        const nextPriority=Math.max(0,...config.tasks.map(task=>task.priority??100))+1;
        const task=validateTaskInput({...body,priority:body.priority??nextPriority},config.tasks,projects);
+       if(task.model){
+        const models=await oc.models(task.directory);
+        if(!models.some(model=>model.id===task.model.id&&model.providerID===task.model.providerID))throw requestError(400,'Selected model is not available');
+       }
        if(task.session){
         const sessions=await oc.sessions(task.directory);
         if(!sessions.some(session=>session.id===task.session))throw requestError(400,'Selected OpenCode session does not belong to this project');
@@ -327,6 +361,10 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
        else{
         const task=validateTaskInput({...body,priority:body.priority??current.priority,originalId:id},config.tasks,projects);
         if(task.id!==id)throw requestError(400,'Task ID cannot be changed');
+        if(task.model){
+         const models=await oc.models(task.directory);
+         if(!models.some(model=>model.id===task.model.id&&model.providerID===task.model.providerID))throw requestError(400,'Selected model is not available');
+        }
         if(task.session){
          const sessions=await oc.sessions(task.directory);
          if(!sessions.some(session=>session.id===task.session))throw requestError(400,'Selected OpenCode session does not belong to this project');

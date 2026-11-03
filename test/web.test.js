@@ -26,6 +26,7 @@ async function setup(t,{spawnRun,apiPassword,managerPassword}={}){
   if(apiPassword){
    if(req.headers.authorization!==`Basic ${Buffer.from(`opencode:${apiPassword}`).toString('base64')}`)return send(401,{error:'Authentication required'});
   }
+  if(url.pathname==='/api/model')return send(200,{data:[{id:'chosen',providerID:'local',name:'Chosen model',enabled:true},{id:'disabled',providerID:'local',enabled:false}]});
   if(url.pathname==='/api/info')return send(200,{version:'test'});
   if(url.pathname==='/api/session'&&req.method==='GET'){
    return send(200,{data:sessionStore.get(url.searchParams.get('directory'))??[]});
@@ -34,7 +35,7 @@ async function setup(t,{spawnRun,apiPassword,managerPassword}={}){
    let raw='';for await(const chunk of req)raw+=chunk;
    const data=JSON.parse(raw);
    const directory=url.searchParams.get('directory');
-   const session={id:`created-${++createdSessions}`,title:data.title};
+   const session={id:`created-${++createdSessions}`,title:data.title,model:data.model};
    sessionStore.set(directory,[...(sessionStore.get(directory)??[]),session]);
    return send(200,{data:session});
   }
@@ -493,4 +494,58 @@ if(process.argv[2]==='service'&&process.argv[3]==='get')console.log(process.env.
  const data=await (await fetch(`http://127.0.0.1:${address.port}/api/dashboard`)).json();
  assert.equal(data.openCode.connected,true);
  assert.equal(JSON.stringify(data).includes(password),false);
+});
+
+
+test('new-session model selection is validated, persisted and passed only on creation',async t=>{
+ const h=await setup(t);
+ const model={id:'chosen',providerID:'local'};
+ const models=await (await fetch(`${h.origin}/api/models?directory=${encodeURIComponent(h.project)}`)).json();
+ assert.deepEqual(models.models,[{...model,name:'Chosen model'}]);
+ const values={id:'new-model',directory:h.project,goal:'Use selected model',model};
+ const created=await post(h.origin,'/api/tasks',values);
+ assert.equal(created.status,201,await created.clone().text());
+ assert.equal(h.getCreatedSessions(),0);
+ assert.deepEqual(JSON.parse(await fs.readFile(h.configPath,'utf8')).tasks.at(-1).model,model);
+ const dashboard=await (await fetch(h.origin+'/api/dashboard')).json();
+ assert.deepEqual(dashboard.config.tasks.at(-1).model,model);
+ const {OpenCode}=await import('../src/core.js');
+ await assignMissingSessions(h.config,h.configPath,new OpenCode(h.config.server));
+ assert.deepEqual(h.sessionStore.get(h.project).at(-1).model,model);
+ await assignMissingSessions(h.config,h.configPath,new OpenCode(h.config.server));
+ assert.equal(h.getCreatedSessions(),1);
+ const locked=await post(h.origin,'/api/tasks',{...values,id:'locked',session:'dev-2'});
+ assert.equal(locked.status,400);
+ const unavailable=await post(h.origin,'/api/tasks',{...values,id:'unavailable',model:{id:'missing',providerID:'local'}});
+ assert.equal(unavailable.status,400);
+ const sessions=await (await fetch(`${h.origin}/api/sessions?directory=${encodeURIComponent(h.project)}`)).json();
+ assert.deepEqual(sessions.sessions.at(-1).model,model);
+});
+
+test('workspace default model is persisted, validated and used only for new sessions',async t=>{
+ const h=await setup(t);
+ const model={id:'chosen',providerID:'local'};
+ const response=await post(h.origin,'/api/settings',{defaultModel:model});
+ assert.equal(response.status,200,await response.clone().text());
+ assert.deepEqual(JSON.parse(await fs.readFile(h.configPath,'utf8')).defaultModel,model);
+ assert.deepEqual((await (await fetch(h.origin+'/api/dashboard')).json()).config.defaultModel,model);
+ const catalog=await fetch(h.origin+'/api/models');
+ assert.equal(catalog.status,200);
+ const invalid=await post(h.origin,'/api/settings',{defaultModel:{id:'missing',providerID:'local'}});
+ assert.equal(invalid.status,400);
+ assert.deepEqual(h.config.defaultModel,model);
+ const calls=[];
+ const override={id:'override',providerID:'other'};
+ h.config.tasks.push({id:'default',directory:h.project,goal:'Default model',session:null},{id:'override',directory:h.project,goal:'Explicit model',model:override,session:null});
+ await assignMissingSessions(h.config,h.configPath,{
+  models:async()=>[model,override],
+  createSession:async(directory,title,selected)=>{calls.push(selected);return {id:`new-${calls.length}`};}
+ });
+ assert.deepEqual(calls,[model,override]);
+ assert.equal(h.config.tasks[0].session,'dev');
+ h.dashboard.runtime.running=true;
+ assert.equal((await post(h.origin,'/api/settings',{defaultModel:null})).status,409);
+ h.dashboard.runtime.running=false;
+ assert.equal((await post(h.origin,'/api/settings',{defaultModel:null})).status,200);
+ assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).defaultModel,null);
 });

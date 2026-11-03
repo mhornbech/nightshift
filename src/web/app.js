@@ -5,6 +5,12 @@ let draggedTaskId=null;
 let newTaskDraft=null;
 const sessionTitles=new Map();
 const projectSessions=new Map();
+const projectModels=new Map();
+let defaultModels=null;
+let savingDefaultModel=false;
+const modelKey=model=>JSON.stringify({id:model.id,providerID:model.providerID});
+const sortedModels=models=>[...models].sort((a,b)=>a.providerID.localeCompare(b.providerID,'da',{numeric:true,sensitivity:'base'})||(a.name??a.id).localeCompare(b.name??b.id,'da',{numeric:true,sensitivity:'base'})||a.id.localeCompare(b.id));
+
 const taskDrafts=new Map();
 const taskStatusLabels={
  pending:'Afventer',
@@ -254,6 +260,36 @@ function renderTaskDetails(task,data,refreshDetails=false){
  sessionSelect.name='session';
  updateSessionOptions(sessionSelect,draft.directory,draft.session);
  sessionLabel.append(sessionSelect);form.append(sessionLabel);
+ const modelLabel=element('label','details-field','Model');
+ const modelSelect=element('select','details-input');
+ modelSelect.name='model';
+ let newModel=draft.session?null:draft.model;
+ const syncModel=()=>{
+  const directory=projectSelect.value;
+  const session=(projectSessions.get(directory)??[]).find(item=>item.id===sessionSelect.value);
+  modelSelect.replaceChildren();
+  modelSelect.disabled=Boolean(sessionSelect.value);
+  if(sessionSelect.value){
+   const model=session?.model;
+   modelSelect.add(new Option(model?`${model.providerID} / ${model.id}`:'Sessionens model',''));
+  }else{
+   modelSelect.add(new Option('Nightshifts standardmodel',''));
+   for(const model of sortedModels(projectModels.get(directory)??[]))modelSelect.add(new Option(`${model.name??model.id} · ${model.providerID}`,modelKey(model)));
+   if(newModel&&!Array.from(modelSelect.options).some(option=>option.value===modelKey(newModel)))modelSelect.add(new Option(`${newModel.providerID} / ${newModel.id}`,modelKey(newModel)));
+   modelSelect.value=newModel?modelKey(newModel):'';
+  }
+ };
+ modelSelect.addEventListener('change',()=>{newModel=modelSelect.value?JSON.parse(modelSelect.value):null;});
+ sessionSelect.addEventListener('change',syncModel);
+ modelLabel.append(modelSelect);form.append(modelLabel);
+ syncModel();
+ if(!projectModels.has(draft.directory)||!projectSessions.has(draft.directory)){
+  void loadProjectSessions(draft.directory).then(()=>{
+   if(projectSelect.value!==draft.directory)return;
+   updateSessionOptions(sessionSelect,draft.directory,sessionSelect.value);
+   syncModel();
+  }).catch(error=>showNotice(error.message,true));
+ }
  const actions=element('div','details-actions');
  const save=element('button','button button-primary','Gem');
  save.type='submit';
@@ -272,7 +308,9 @@ function renderTaskDetails(task,data,refreshDetails=false){
  form.addEventListener('change',async event=>{
   taskDrafts.set(task.id,readTaskDraft(form));
   if(event.target===projectSelect){
+   newModel=null;
    sessionSelect.replaceChildren(new Option('Henter sessioner…',''));
+   syncModel();
    sessionSelect.disabled=true;
    taskDrafts.set(task.id,readTaskDraft(form));
    try{
@@ -283,6 +321,7 @@ function renderTaskDetails(task,data,refreshDetails=false){
     showNotice(error.message,true);
    }finally{
     sessionSelect.disabled=false;
+    syncModel();
     taskDrafts.set(task.id,readTaskDraft(form));
    }
   }
@@ -355,7 +394,8 @@ function readTaskDraft(form){
   goal:form.elements.goal.value,
   minMinutes:form.elements.minMinutes.value===''?null:Number(form.elements.minMinutes.value),
   maxMinutes:form.elements.maxMinutes.value===''?null:Number(form.elements.maxMinutes.value),
-  session:form.elements.session.value||null
+  session:form.elements.session.value||null,
+  model:!form.elements.session.value&&form.elements.model.value?JSON.parse(form.elements.model.value):null
  };
 }
 
@@ -385,6 +425,10 @@ async function loadProjectSessions(directory){
  const data=await response.json();
  if(!response.ok)throw Error(data.error??'Sessioner kunne ikke indlæses');
  projectSessions.set(directory,data.sessions);
+ const modelsResponse=await fetch(`/api/models?directory=${encodeURIComponent(directory)}`,{cache:'no-store'});
+ const modelData=await modelsResponse.json();
+ if(!modelsResponse.ok)throw Error(modelData.error??'Modeller kunne ikke indlæses');
+ projectModels.set(directory,modelData.models);
  for(const session of data.sessions)sessionTitles.set(`${directory}\n${session.id}`,session.title);
 }
 
@@ -424,8 +468,20 @@ async function restartTask(id,button){
  }
 }
 
+function renderDefaultModel(data){
+ const select=byId('default-model');
+ if(savingDefaultModel)return;
+ select.replaceChildren(new Option('OpenCodes standardmodel',''));
+ for(const model of sortedModels(defaultModels??[]))select.add(new Option(`${model.name??model.id} · ${model.providerID}`,modelKey(model)));
+ const selected=data.config.defaultModel;
+ if(selected&&!Array.from(select.options).some(option=>option.value===modelKey(selected)))select.add(new Option(`${selected.providerID} / ${selected.id}`,modelKey(selected)));
+ select.value=selected?modelKey(selected):'';
+ select.disabled=Boolean(data.runtime.running||data.runtime.starting||data.runtime.stopping||!data.openCode.connected||!defaultModels);
+}
+
 function render(data){
  currentData=data;
+ renderDefaultModel(data);
  const workspacePath=byId('workspace-path');
  workspacePath.textContent=data.workspaceRoot;
  workspacePath.title=data.workspaceRoot;
@@ -455,6 +511,13 @@ async function refresh(refreshDetails=false){
   render(data);
   try{
    if(data.openCode.connected){
+    if(!defaultModels){
+     const modelsResponse=await fetch('/api/models',{cache:'no-store'});
+     const modelsData=await modelsResponse.json();
+     if(!modelsResponse.ok)throw Error(modelsData.error??'Modeller kunne ikke indlæses');
+     defaultModels=modelsData.models;
+     renderDefaultModel(data);
+    }
     await loadTaskSessionTitles(data.config.tasks);
     if(!draggedTaskId)renderTasks(data,refreshDetails);
    }else if(refreshDetails){
@@ -469,13 +532,7 @@ async function refresh(refreshDetails=false){
 
 async function loadTaskSessionTitles(tasks){
  const directories=[...new Set(tasks.map(task=>task.directory).filter(directory=>!projectSessions.has(directory)))];
- await Promise.all(directories.map(async directory=>{
-  const response=await fetch(`/api/sessions?directory=${encodeURIComponent(directory)}`,{cache:'no-store'});
-  const data=await response.json();
-  if(!response.ok)throw Error(data.error??'Sessioner kunne ikke indlæses');
-  projectSessions.set(directory,data.sessions);
-  for(const session of data.sessions)sessionTitles.set(`${directory}\n${session.id}`,session.title);
- }));
+ await Promise.all(directories.map(directory=>loadProjectSessions(directory)));
  updateOpenSessionLabels();
 }
 
@@ -550,7 +607,18 @@ async function deleteTask(id){
  }catch(error){showNotice(error.message,true);}
 }
 
-byId('refresh').addEventListener('click',()=>{sessionTitles.clear();projectSessions.clear();refresh(true);});
+byId('refresh').addEventListener('click',()=>{sessionTitles.clear();projectSessions.clear();projectModels.clear();defaultModels=null;refresh(true);});
+byId('default-model').addEventListener('change',async event=>{
+ savingDefaultModel=true;
+ const select=event.target;
+ select.disabled=true;
+ try{
+  const model=select.value?JSON.parse(select.value):null;
+  await post('/api/settings',{defaultModel:model});
+  showNotice('Standardmodel gemt.');
+ }catch(error){showNotice(error.message,true);}
+ finally{savingDefaultModel=false;await refresh();}
+});
 byId('add-task').addEventListener('click',()=>void addTaskDraft());
 byId('copy-supervisor').addEventListener('click',()=>void copySessionCommand(currentData?.config.supervisor));
 
