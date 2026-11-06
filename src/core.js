@@ -56,7 +56,7 @@ export class OpenCode {
     if(body!==undefined) headers['content-type']='application/json';
     if(this.password) headers.authorization='Basic '+Buffer.from('opencode:'+this.password).toString('base64');
     const r=await fetch(url,{method,headers,body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(timeout)});
-    if(!r.ok) throw Error(`${method} ${endpoint}: HTTP ${r.status} ${String(await r.text()).slice(0,400)}`);
+    if(!r.ok) throw Object.assign(Error(`${method} ${endpoint}: HTTP ${r.status} ${String(await r.text()).slice(0,400)}`),{status:r.status});
     return r.status===204?null:r.json();
   }
   async session(id,dir){

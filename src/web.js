@@ -6,6 +6,7 @@ import {randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {OpenCode,event,loadState,saveState,startNewRun,validateConfig,workspaceRootForConfig} from './core.js';
+import {ensureSupervisorSession} from './bootstrap.js';
 import {acquireLock} from './safety.js';
 
 const WEB_ROOT=path.join(path.dirname(fileURLToPath(import.meta.url)),'web');
@@ -432,6 +433,7 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
         const state=await loadState(paths.state);
         const pending=config.tasks.filter(task=>!['accepted','blocked','budget_exhausted','needs_human_review'].includes(state.tasks?.[task.id]?.status));
         if(!pending.length)throw requestError(409,'There are no pending tasks to run');
+        await ensureSupervisorSession({config,configPath,workspaceRoot:workspaceRootForConfig(configPath),oc});
         await assignMissingSessions(config,configPath,oc,state);
        }finally{await unlock();}
       }

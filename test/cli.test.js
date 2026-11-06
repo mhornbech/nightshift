@@ -78,3 +78,48 @@ test('bare command initializes config and starts the dashboard with OpenCode API
  assert.equal((await dashboard.json()).config.supervisor.session,'supervisor-from-api');
  await stop();
 });
+
+test('a run recreates a missing supervisor session before doing anything else',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-recreate-run-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ let createdDirectory;
+ const api=http.createServer((request,response)=>{
+  const url=new URL(request.url,'http://localhost');
+  response.setHeader('content-type','application/json');
+  if(url.pathname==='/api/session/stale-supervisor'){
+   response.statusCode=404;response.end(JSON.stringify({error:'not found'}));return;
+  }
+  if(url.pathname==='/api/session'&&request.method==='POST'){
+   createdDirectory=url.searchParams.get('directory');
+   response.end(JSON.stringify({data:{id:'recreated-supervisor'}}));return;
+  }
+  response.statusCode=404;response.end(JSON.stringify({error:'not found'}));
+ });
+ await new Promise(resolve=>api.listen(0,'127.0.0.1',resolve));
+ t.after(()=>new Promise(resolve=>api.close(resolve)));
+ const configPath=path.join(root,'.nightshift','config.json');
+ await fs.mkdir(path.dirname(configPath),{recursive:true});
+ await fs.writeFile(configPath,JSON.stringify({
+  server:{url:`http://127.0.0.1:${api.address().port}`},
+  supervisor:{session:'stale-supervisor',directory:'.nightshift/supervisor'},
+  maxRunMinutes:60,
+  pollMs:3000,
+  watchdog:{idleGraceMs:3000,emptyResponseGraceMs:15000,busyNoProgressMs:900000,maxRecoveries:2},
+  tasks:[]
+ },null,2));
+ const env={...process.env,NIGHTSHIFT_UI_PORT:'0'};
+ delete env.NIGHTSHIFT_CONFIG;delete env.NIGHTSHIFT_STATE;delete env.NIGHTSHIFT_REPORT;delete env.NIGHTSHIFT_SERVER_URL;
+ const result=await new Promise((resolve,reject)=>{
+  const child=spawn(process.execPath,[cliPath,'run'],{cwd:root,env,stdio:['ignore','pipe','pipe']});
+  let output='',errors='';
+  child.stdout.on('data',chunk=>{output+=String(chunk);});
+  child.stderr.on('data',chunk=>{errors+=String(chunk);});
+  const timer=setTimeout(()=>{child.kill('SIGKILL');reject(Error(`child did not exit in time: ${output}${errors}`));},5000);
+  child.on('close',code=>{clearTimeout(timer);resolve({code,output,errors});});
+ });
+ assert.equal(result.code,0,result.errors);
+ assert.match(result.output,/Recreated missing supervisor session: recreated-supervisor/);
+ assert.match(result.output,/DRY RUN/);
+ assert.equal(createdDirectory,path.join(root,'.nightshift','supervisor'));
+ assert.equal(JSON.parse(await fs.readFile(configPath,'utf8')).supervisor.session,'recreated-supervisor');
+});

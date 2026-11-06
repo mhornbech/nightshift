@@ -14,13 +14,14 @@ The task editor offers model selection from OpenCode's available chat models whe
 - Priority ordering, optional minimum and maximum task effort, iteration caps, JSON state, automatic supervisor-generated handovers and a deterministic CLI state summary.
 - Localhost dashboard with project-bound task CRUD, session selection, start/stop, reset and a chronological activity log.
 - Running `nightshift` from a workspace root initializes default settings and a supervisor session on first launch, then starts the dashboard and OpenCode API.
+- If the configured supervisor session no longer exists in OpenCode, Nightshift recreates a `Nightshift Supervisor` session in the supervisor directory, updates the saved configuration, and reports the new session ID.
 - Explicit reset lifecycle: reset configured task progress without changing projects or OpenCode sessions or creating an archive.
 - Dry-run by default; no npm dependencies; Node.js 20+.
 
 ## Setup
 
 1. Keep OpenCode's existing local configuration and provider login in place. Nightshift reuses a healthy server from its configured URL or OpenCode's local background service; if neither is available, it starts `opencode serve` bound to loopback. It uses OpenCode's saved local service password automatically, or accepts `OPENCODE_PASSWORD`, `OPENCODE_SERVER_PASSWORD`, or `server.password`.
-2. From a workspace root, run `nightshift`. On first launch this creates `.nightshift/config.json` with defaults, creates one `Nightshift Supervisor` session in `.nightshift/supervisor` through the OpenCode API, and starts the dashboard. No developer sessions or tasks are created during initialization. Add tasks in the dashboard; a developer session is created only when the user explicitly starts a live run for a task without an assigned session.
+2. From a workspace root, run `nightshift`. On first launch this creates `.nightshift/config.json` with defaults, creates one `Nightshift Supervisor` session in `.nightshift/supervisor` through the OpenCode API, and starts the dashboard. No developer sessions or tasks are created during initialization. Add tasks in the dashboard; a developer session is created only when the user explicitly starts a live run for a task without an assigned session. If the supervisor session is later deleted from OpenCode, it is recreated automatically (in the supervisor directory) before any check, run, or dashboard start, and the saved configuration and dashboard reflect the new session ID.
 3. Install a release snapshot with `npm install --global /path/to/nightshift-opencode-0.2.0.tgz`. `nightshift --version` prints the installed package version; `nightshift --help` shows available commands. The installed command is independent of the development checkout.
 4. Run `npm test` from the source checkout. `node src/cli.js once` is a dry run. To **actually send task prompts**, run `NIGHTSHIFT_LIVE=1 node src/cli.js once` only on a disposable repository first.
 5. `nightshift status` shows persisted progress; `nightshift report` writes `.nightshift/handover.md`.

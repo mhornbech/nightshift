@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {initializeConfig} from '../src/bootstrap.js';
+import {ensureSupervisorSession,initializeConfig} from '../src/bootstrap.js';
 import {OpenCode} from '../src/core.js';
 
 test('initialization authenticates with the server manager password without persisting it',async t=>{
@@ -57,4 +57,99 @@ test('initialization reuses an existing config without creating another supervis
 
  const config=await initializeConfig(configPath,root,{createSession:async()=>assert.fail('must not create a session')});
  assert.deepEqual(config,existing);
+});
+
+test('ensure keeps an existing supervisor session without creating another',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-ensure-existing-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const configPath=path.join(root,'.nightshift','config.json');
+ await fs.mkdir(path.dirname(configPath),{recursive:true});
+ const existing={supervisor:{session:'kept-session',directory:'.nightshift/supervisor'},tasks:[]};
+ await fs.writeFile(configPath,JSON.stringify(existing));
+ const oc={
+  session:async(session,directory)=>{
+   assert.equal(session,'kept-session');
+   assert.equal(directory,path.join(root,'.nightshift','supervisor'));
+   return {id:session};
+  },
+  createSession:()=>{throw new Error('must not create a session');}
+ };
+ const config={...existing};
+ const result=await ensureSupervisorSession({config,configPath,workspaceRoot:root,oc});
+ assert.equal(result.created,false);
+ assert.equal(result.session,'kept-session');
+ assert.equal(config.supervisor.session,'kept-session');
+ assert.deepEqual(JSON.parse(await fs.readFile(configPath,'utf8')),existing);
+});
+
+test('ensure recreates a missing supervisor session and persists the new id',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-ensure-missing-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const configPath=path.join(root,'.nightshift','config.json');
+ await fs.mkdir(path.dirname(configPath),{recursive:true});
+ const existing={supervisor:{session:'stale-session',directory:'.nightshift/supervisor'},tasks:[]};
+ await fs.writeFile(configPath,JSON.stringify(existing));
+ const created=[];
+ const oc={
+  session:async()=>{
+   const error=Error('GET /api/session/stale-session: HTTP 404 not found');
+   error.status=404;
+   throw error;
+  },
+  createSession:async(directory,title)=>{
+   created.push({directory,title});
+   return {id:'recreated-supervisor'};
+  }
+ };
+ const config={...existing};
+ const result=await ensureSupervisorSession({config,configPath,workspaceRoot:root,oc});
+ assert.equal(result.created,true);
+ assert.equal(result.session,'recreated-supervisor');
+ assert.equal(config.supervisor.session,'recreated-supervisor');
+ assert.deepEqual(created,[{directory:path.join(root,'.nightshift','supervisor'),title:'Nightshift Supervisor'}]);
+ const saved=JSON.parse(await fs.readFile(configPath,'utf8'));
+ assert.equal(saved.supervisor.session,'recreated-supervisor');
+ assert.equal(saved.supervisor.directory,'.nightshift/supervisor');
+ await fs.access(path.join(root,'.nightshift','supervisor'));
+});
+
+test('ensure propagates non-404 session errors without creating a replacement',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-ensure-errors-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const configPath=path.join(root,'.nightshift','config.json');
+ await fs.mkdir(path.dirname(configPath),{recursive:true});
+ const existing={supervisor:{session:'stale-session',directory:'.nightshift/supervisor'},tasks:[]};
+ await fs.writeFile(configPath,JSON.stringify(existing));
+ const networkError=Error('fetch failed');
+ let created=0;
+ const oc={
+  session:async()=>{throw networkError;},
+  createSession:async()=>{created++;return {id:'created-supervisor'};}
+ };
+ const config={...existing};
+ await assert.rejects(ensureSupervisorSession({config,configPath,workspaceRoot:root,oc}),error=>error===networkError);
+ assert.equal(created,0);
+ assert.equal(config.supervisor.session,'stale-session');
+ assert.equal(JSON.parse(await fs.readFile(configPath,'utf8')).supervisor.session,'stale-session');
+});
+
+test('ensure creates a supervisor session when the config records none',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-ensure-unset-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const configPath=path.join(root,'.nightshift','config.json');
+ await fs.mkdir(path.dirname(configPath),{recursive:true});
+ const existing={supervisor:{directory:'.nightshift/supervisor'},tasks:[]};
+ await fs.writeFile(configPath,JSON.stringify(existing));
+ const oc={createSession:async(directory,title)=>{
+  assert.equal(directory,path.join(root,'.nightshift','supervisor'));
+  assert.equal(title,'Nightshift Supervisor');
+  return {id:'new-supervisor-when-unset'};
+ }};
+ const config={...existing};
+ const result=await ensureSupervisorSession({config,configPath,workspaceRoot:root,oc});
+ assert.equal(result.created,true);
+ assert.equal(config.supervisor.session,'new-supervisor-when-unset');
+ const saved=JSON.parse(await fs.readFile(configPath,'utf8'));
+ assert.equal(saved.supervisor.session,'new-supervisor-when-unset');
+ assert.equal(saved.supervisor.directory,'.nightshift/supervisor');
 });

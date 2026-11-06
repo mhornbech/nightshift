@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {OpenCode,validateConfig,resolveConfigPaths,workspaceRootForConfig,loadState,report,startNewRun} from './core.js';
 import {Nightshift} from './engine.js';
 import {createDashboardServer,startOpenCodeServer} from './web.js';
-import {initializeConfig} from './bootstrap.js';
+import {ensureSupervisorSession,initializeConfig} from './bootstrap.js';
 const command=process.argv[2]??'ui';
 const configPath=path.resolve(process.env.NIGHTSHIFT_CONFIG??'.nightshift/config.json');
 const statePath=path.resolve(process.env.NIGHTSHIFT_STATE??'.nightshift/state.json');
@@ -46,6 +46,7 @@ async function main(){
  if(command==='help'||command==='--help'||command==='-h'){console.log(`Nightshift ${packageData.version}: ui | check | status | once | run | new-run | report\nWith no command, initialize this workspace and start the dashboard.\nLive prompts require NIGHTSHIFT_LIVE=1.`);return;}
  let openCodeServer;
  let configData;
+ let supervisorCreated=false;
  try{configData=JSON.parse(await fs.readFile(configPath,'utf8'));}
  catch(error){
   if(error.code!=='ENOENT'||command!=='ui')throw error;
@@ -61,20 +62,34 @@ async function main(){
    await openCodeServer.stop();
    throw initializationError;
   }
+  supervisorCreated=true;
   console.log(`Initialized workspace configuration: ${configPath}`);
   console.log(`Created supervisor session: ${configData.supervisor.session}`);
  }
  if(process.env.NIGHTSHIFT_SERVER_URL)configData.server.url=process.env.NIGHTSHIFT_SERVER_URL;
  const workspaceRoot=workspaceRootForConfig(configPath);
+ let uiPort;
+ if(command==='ui'){
+  uiPort=Number(process.env.NIGHTSHIFT_UI_PORT??configData.ui?.port??4173);
+  if(!Number.isInteger(uiPort)||uiPort<0||uiPort>65535)throw Error('UI port must be an integer between 0 and 65535');
+  openCodeServer??=await startOpenCodeServer(configData.server);
+  configData.server.url=openCodeServer.url;
+  if(openCodeServer.password)configData.server.password=openCodeServer.password;
+ }
+ if(!supervisorCreated&&['ui','check','once','run'].includes(command)){
+  let ensured;
+  try{
+   ensured=await ensureSupervisorSession({config:configData,configPath,workspaceRoot,oc:new OpenCode(configData.server)});
+  }catch(error){
+   await openCodeServer?.stop();
+   throw error;
+  }
+  if(ensured.created)console.log(`Recreated missing supervisor session: ${ensured.session}`);
+ }
  const config=validateConfig(resolveConfigPaths(configData,workspaceRoot));
  const ns=new Nightshift(config,paths);
  if(command==='ui'){
-  const parsedPort=Number(process.env.NIGHTSHIFT_UI_PORT??config.ui?.port??4173);
-  if(!Number.isInteger(parsedPort)||parsedPort<0||parsedPort>65535)throw Error('UI port must be an integer between 0 and 65535');
-  openCodeServer??=await startOpenCodeServer(config.server);
-  config.server.url=openCodeServer.url;
-  if(openCodeServer.password)config.server.password=openCodeServer.password;
-  const ui=createDashboardServer({config,configPath,paths,cliPath:fileURLToPath(import.meta.url),openCodeServer,port:parsedPort});
+  const ui=createDashboardServer({config,configPath,paths,cliPath:fileURLToPath(import.meta.url),openCodeServer,port:uiPort});
   ui.server.once('close',()=>{void openCodeServer.stop();});
   process.once('exit',()=>{openCodeServer.child?.kill('SIGTERM');});
   for(const signal of ['SIGINT','SIGTERM']){

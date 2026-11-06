@@ -549,3 +549,19 @@ test('workspace default model is persisted, validated and used only for new sess
  assert.equal((await post(h.origin,'/api/settings',{defaultModel:null})).status,200);
  assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).defaultModel,null);
 });
+
+test('a live start recreates a missing supervisor session before launching the run',async t=>{
+ let child;
+ const h=await setup(t,{spawnRun:()=>{
+  child=new EventEmitter();
+  child.stdout=new PassThrough();child.stderr=new PassThrough();
+  child.kill=()=>true;
+  return child;
+ }});
+ const started=await post(h.origin,'/api/run',{mode:'live',confirm:true});
+ assert.equal(started.status,202,await started.text());
+ assert.equal(h.config.supervisor.session,'created-1');
+ assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).supervisor.session,'created-1');
+ assert.equal(h.getCreatedSessions(),1);
+ child.emit('close',0);
+});
