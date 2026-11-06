@@ -9,7 +9,7 @@ import {ensureSupervisorSession,initializeConfig} from './bootstrap.js';
 const command=process.argv[2]??'ui';
 const configPath=path.resolve(process.env.NIGHTSHIFT_CONFIG??'.nightshift/config.json');
 const statePath=path.resolve(process.env.NIGHTSHIFT_STATE??'.nightshift/state.json');
-const paths={state:statePath,report:path.resolve(process.env.NIGHTSHIFT_REPORT??'.nightshift/handover.md'),taskEdits:`${statePath}.task-edits`};
+const paths={config:configPath,state:statePath,report:path.resolve(process.env.NIGHTSHIFT_REPORT??'.nightshift/handover.md'),taskEdits:`${statePath}.task-edits`};
 let taskEditHandler;
 let pendingTaskEditSignals=0;
 process.on('SIGUSR1',()=>{
@@ -31,7 +31,8 @@ function watchTaskEdits(ns){
     if(process.env.NIGHTSHIFT_SERVER_URL)latestData.server.url=process.env.NIGHTSHIFT_SERVER_URL;
     const latest=validateConfig(resolveConfigPaths(latestData,workspaceRootForConfig(configPath)));
     const task=latest.tasks.find(item=>item.id===commandData.taskId);
-    if(!task)throw Error(`Edited task "${commandData.taskId}" is missing from the saved configuration`);
+    if(commandData.action==='sync'){ns.config.defaultModel=latest.defaultModel;ns.config.tasks=latest.tasks.map(updated=>{const current=ns.config.tasks.find(task=>task.id===updated.id);return current?Object.assign(current,updated):updated;});await fs.rm(path.join(paths.taskEdits,file));continue;}
+    if(!task) {await fs.rm(path.join(paths.taskEdits,file));continue;}
     if(commandData.action==='restart')await ns.requestTaskRestart(commandData.taskId);
     else await ns.applyTaskEdit(commandData.taskId,task);
     await fs.rm(path.join(paths.taskEdits,file));

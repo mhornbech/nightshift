@@ -130,3 +130,57 @@ test('preflight refuses any busy session, including unrelated',async()=>{
  await assert.rejects(n.assertGloballyIdle(),/other/);
 });
 test('read requests are constrained to task directory',async()=>assert.throws(()=>validateReadRequest({action:'RUN_SHELL'})));
+
+test('missing sessions are replaced, but ambiguous failures are never retried',async()=>{
+ const entry={id:'one',directory:'/tmp/dev',session:'deleted'};
+ let creates=0;
+ const ns=new Nightshift({...config,tasks:[entry]}, {},{
+  session:async()=>{throw Object.assign(Error('missing'),{status:404});},
+  createSession:async()=>{creates++;return {id:'replacement'};}
+ });
+ await ns.ensureSession(entry);
+ assert.equal(entry.session,'replacement');
+ assert.equal(creates,1);
+ ns.oc.session=async()=>{throw Object.assign(Error('offline'),{status:503});};
+ await assert.rejects(ns.ensureSession(entry),/offline/);
+ assert.equal(creates,1);
+});
+
+test('new tasks can join an existing engine without interrupting the active session',async()=>{
+ const ns=new Nightshift({...config,tasks:[]},{},{});
+ await ns.applyTaskEdit('added',{id:'added',directory:'/tmp/dev',goal:'New work'});
+ assert.equal(ns.config.tasks[0].id,'added');
+});
+
+test('missing pending-interaction endpoints do not block session replacement',async()=>{
+ const ns=new Nightshift(config,{},{
+  status:async()=>({}),
+  pendingInteractions:async()=>{throw Object.assign(Error('missing session'),{status:404});}
+ });
+ await ns.assertGloballyIdle();
+ ns.oc.pendingInteractions=async()=>{throw Object.assign(Error('connection failed'),{status:503});};
+ await assert.rejects(ns.assertGloballyIdle(),/connection failed/);
+});
+
+test('a task added during work runs next and gets a session at dispatch',async t=>{
+ const directory=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-live-add-'));
+ t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+ const first={id:'first',directory,session:'existing',goal:'First'};
+ const ns=new Nightshift({...config,tasks:[first]},{state:path.join(directory,'state.json')},{
+  session:async()=>({}),
+  createSession:async()=>({id:'new-session'})
+ });
+ ns.waitForGlobalIdle=async()=>{};
+ ns.preflight=async()=>{};
+ const dispatched=[];
+ ns.call=async task=>{
+  dispatched.push(task.id);
+  if(task.id==='first')await ns.applyTaskEdit('added',{id:'added',directory,session:null,goal:'Added live'});
+  return 'Done';
+ };
+ ns.review=async()=>({action:'ACCEPT',reason:'Verified'});
+ await ns.run();
+ assert.deepEqual(dispatched,['first','added']);
+ assert.equal(ns.config.tasks[1].session,'new-session');
+ assert.equal(ns.state.tasks.added.status,'accepted');
+});

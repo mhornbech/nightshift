@@ -57,7 +57,11 @@ async function persistConfig(configPath,config){
 export async function assignMissingSessions(config,configPath,oc,state){
  for(const task of config.tasks){
   const taskState=state?.tasks?.[task.id];
-  if(task.session||['accepted','blocked','budget_exhausted','needs_human_review'].includes(taskState?.status))continue;
+  if(['accepted','blocked','budget_exhausted','needs_human_review'].includes(taskState?.status))continue;
+  if(task.session){
+   try{await oc.session(task.session,task.directory);continue;}
+   catch(error){if(error.status!==404&&!/HTTP 404/.test(error.message??''))throw error;}
+  }
   const model=task.model??config.defaultModel;
   if(model){
    const models=await oc.models(task.directory);
@@ -238,6 +242,14 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
     respond(403,{error:'Nightshift UI is available only through localhost'});return;
    }
    const url=new URL(req.url,`http://${host}`);
+   if(url.pathname.startsWith('/api/')){
+    const saved=JSON.parse(await fs.readFile(configPath,'utf8'));
+    config.supervisor.session=saved.supervisor.session;
+    for(const task of config.tasks){
+     const persisted=saved.tasks.find(item=>item.id===task.id);
+     if(persisted)task.session=persisted.session;
+    }
+   }
    if(req.method==='GET'&&url.pathname==='/'){
     const body=await fs.readFile(path.join(WEB_ROOT,'index.html'));
     res.writeHead(200,{...headers,'content-type':'text/html; charset=utf-8'});res.end(body);return;
@@ -289,10 +301,10 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
     }
     const body=raw?JSON.parse(raw):{};
     if(url.pathname==='/api/settings'&&req.method==='POST'){
-     if(runtime.running||runtime.starting||runtime.stopping)throw requestError(409,'Stop Nightshift before changing the default model');
-     const unlock=await acquireLock(paths.state+'.lock');
+     if(runtime.starting||runtime.stopping)throw requestError(409,'Nightshift is starting or stopping');
+     const unlock=runtime.running?async()=>{}:await acquireLock(paths.state+'.lock');
      try{
-      if(runtime.running||runtime.starting||runtime.stopping)throw requestError(409,'Stop Nightshift before changing the default model');
+      if(runtime.starting||runtime.stopping)throw requestError(409,'Nightshift is starting or stopping');
       const model=body.defaultModel??null;
       if(model!==null){
        if(typeof model!=='object'||typeof model.id!=='string'||typeof model.providerID!=='string'||Object.keys(model).some(key=>!['id','providerID'].includes(key)))throw requestError(400,'Invalid default model');
@@ -301,6 +313,7 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
       }
       await persistConfig(configPath,{...config,defaultModel:model});
       config.defaultModel=model;
+      if(runtime.running){await queueTaskEdit(paths,null,'sync');runChild?.kill('SIGUSR1');}
       respond(200,{defaultModel:model});return;
      }finally{await unlock();}
     }
@@ -332,8 +345,8 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
      }finally{if(unlock)await unlock();}
     }
     if(taskCollection&&req.method==='POST'||taskItem&&['PUT','DELETE'].includes(req.method)){
-     const liveEdit=runtime.running&&!runtime.starting&&!runtime.stopping&&taskItem&&req.method==='PUT';
-     if(runtime.starting||runtime.stopping||(runtime.running&&!liveEdit))throw requestError(409,'Only existing tasks can be edited while Nightshift is running');
+     const liveEdit=runtime.running&&!runtime.starting&&!runtime.stopping;
+     if(runtime.starting||runtime.stopping||(runtime.running&&!liveEdit))throw requestError(409,'Nightshift is starting or stopping');
      const unlock=liveEdit?null:await acquireLock(paths.state+'.lock');
      try{
       if(runtime.starting||runtime.stopping||(runtime.running&&!liveEdit)||(!runtime.running&&liveEdit))throw requestError(409,'Nightshift state changed while saving the task');
@@ -350,7 +363,7 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
        }
        if(task.session){
         const sessions=await oc.sessions(task.directory);
-        if(!sessions.some(session=>session.id===task.session))throw requestError(400,'Selected OpenCode session does not belong to this project');
+        if(!sessions.some(session=>session.id===task.session))task.session=null;
        }
        nextTasks=[...config.tasks,task];affectedId=task.id;
       }else{
@@ -358,7 +371,11 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
        const current=config.tasks.find(task=>task.id===id);
        if(!current)throw requestError(404,'Task not found');
        affectedId=id;
-       if(req.method==='DELETE')nextTasks=config.tasks.filter(task=>task.id!==id);
+       if(req.method==='DELETE'){
+        const state=await loadState(paths.state);
+        if(liveEdit&&['running','waiting_for_session'].includes(state.tasks?.[id]?.status))throw requestError(409,'Stop Nightshift before deleting the active task');
+        nextTasks=config.tasks.filter(task=>task.id!==id);
+       }
        else{
         const task=validateTaskInput({...body,priority:body.priority??current.priority,originalId:id},config.tasks,projects);
         if(task.id!==id)throw requestError(400,'Task ID cannot be changed');
@@ -368,7 +385,7 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
         }
         if(task.session){
          const sessions=await oc.sessions(task.directory);
-         if(!sessions.some(session=>session.id===task.session))throw requestError(400,'Selected OpenCode session does not belong to this project');
+         if(!sessions.some(session=>session.id===task.session))task.session=null;
         }
         nextTasks=config.tasks.map(item=>item.id===id?task:item);
        }
@@ -378,7 +395,7 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
       await persistConfig(configPath,nextConfig);
       config.tasks=nextTasks;
       if(liveEdit){
-       await queueTaskEdit(paths,affectedId,'edit');
+       await queueTaskEdit(paths,affectedId,req.method==='PUT'?'edit':'sync');
        if(!runChild.kill('SIGUSR1'))throw requestError(500,'Task was saved but Nightshift could not be notified to apply it');
        respond(200,{tasks:config.tasks,restarting:false});return;
       }
@@ -390,10 +407,10 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
      }finally{if(unlock)await unlock();}
     }
     if(url.pathname==='/api/tasks/reorder'&&req.method==='POST'){
-     if(runtime.running||runtime.starting)throw requestError(409,'Tasks cannot be reordered while Nightshift is starting or running');
-     const unlock=await acquireLock(paths.state+'.lock');
+     if(runtime.starting||runtime.stopping)throw requestError(409,'Nightshift is starting or stopping');
+     const unlock=runtime.running?async()=>{}:await acquireLock(paths.state+'.lock');
      try{
-      if(runtime.running||runtime.starting)throw requestError(409,'Tasks cannot be reordered while Nightshift is starting or running');
+      if(runtime.starting||runtime.stopping)throw requestError(409,'Nightshift is starting or stopping');
       if(!Array.isArray(body.order)||body.order.length!==config.tasks.length||new Set(body.order).size!==config.tasks.length||body.order.some(id=>typeof id!=='string'))throw requestError(400,'Order must contain each task ID exactly once');
       const byId=new Map(config.tasks.map(task=>[task.id,task]));
       if(body.order.some(id=>!byId.has(id)))throw requestError(400,'Order must contain each task ID exactly once');
@@ -401,6 +418,7 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
       const nextConfig=validateConfig({...config,tasks});
       await persistConfig(configPath,nextConfig);
       config.tasks=tasks;
+      if(runtime.running){await queueTaskEdit(paths,null,'sync');runChild?.kill('SIGUSR1');}
       respond(200,{tasks:config.tasks});return;
      }finally{await unlock();}
     }

@@ -26,6 +26,11 @@ async function setup(t,{spawnRun,apiPassword,managerPassword}={}){
   if(apiPassword){
    if(req.headers.authorization!==`Basic ${Buffer.from(`opencode:${apiPassword}`).toString('base64')}`)return send(401,{error:'Authentication required'});
   }
+  if(url.pathname.startsWith('/api/session/')&&req.method==='GET'){
+   const id=url.pathname.split('/').pop();
+   const session=(sessionStore.get(url.searchParams.get('directory'))??[]).find(item=>item.id===id);
+   return session?send(200,{data:session}):send(404,{error:'not found'});
+  }
   if(url.pathname==='/api/model')return send(200,{data:[{id:'chosen',providerID:'local',name:'Chosen model',enabled:true},{id:'disabled',providerID:'local',enabled:false}]});
   if(url.pathname==='/api/info')return send(200,{version:'test'});
   if(url.pathname==='/api/session'&&req.method==='GET'){
@@ -245,7 +250,7 @@ test('dashboard saves task edits during a live run without scheduling a restart'
  const rejected=await fetch(`${h.origin}/api/tasks/one`,{
   method:'DELETE',headers:{origin:h.origin,'content-type':'application/json'},body:'{}'
  });
- assert.equal(rejected.status,409);
+ assert.equal(rejected.status,200);
  child.emit('close',0);
 });
 
@@ -317,7 +322,7 @@ test('missing developer sessions are created on work start and persisted once',a
  const h=await setup(t);
  h.config.tasks[0].session=null;
  let calls=0;
- const oc={createSession:async(directory,title)=>{
+ const oc={session:async()=>({}),createSession:async(directory,title)=>{
   calls++;assert.equal(directory,h.project);assert.equal(title,'Nightshift: one');
   return {id:'created-worker'};
  }};
@@ -538,13 +543,14 @@ test('workspace default model is persisted, validated and used only for new sess
  const override={id:'override',providerID:'other'};
  h.config.tasks.push({id:'default',directory:h.project,goal:'Default model',session:null},{id:'override',directory:h.project,goal:'Explicit model',model:override,session:null});
  await assignMissingSessions(h.config,h.configPath,{
+  session:async()=>({}),
   models:async()=>[model,override],
   createSession:async(directory,title,selected)=>{calls.push(selected);return {id:`new-${calls.length}`};}
  });
  assert.deepEqual(calls,[model,override]);
  assert.equal(h.config.tasks[0].session,'dev');
  h.dashboard.runtime.running=true;
- assert.equal((await post(h.origin,'/api/settings',{defaultModel:null})).status,409);
+ assert.equal((await post(h.origin,'/api/settings',{defaultModel:null})).status,200);
  h.dashboard.runtime.running=false;
  assert.equal((await post(h.origin,'/api/settings',{defaultModel:null})).status,200);
  assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).defaultModel,null);
@@ -563,5 +569,23 @@ test('a live start recreates a missing supervisor session before launching the r
  assert.equal(h.config.supervisor.session,'created-1');
  assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).supervisor.session,'created-1');
  assert.equal(h.getCreatedSessions(),1);
+ child.emit('close',0);
+});
+
+test('tasks can be added and reordered during a live run',async t=>{
+ let child;
+ const h=await setup(t,{spawnRun:()=>{
+  child=new EventEmitter();
+  child.stdout=new PassThrough();child.stderr=new PassThrough();
+  child.kill=()=>true;
+  return child;
+ }});
+ assert.equal((await post(h.origin,'/api/run',{mode:'live',confirm:true})).status,202);
+ const added=await post(h.origin,'/api/tasks',{id:'added',title:'New work',directory:h.project,goal:'Work added during run',session:null});
+ assert.equal(added.status,200,await added.clone().text());
+ assert.equal(h.config.tasks.find(task=>task.id==='added').session,null);
+ const reordered=await post(h.origin,'/api/tasks/reorder',{order:['added','one']});
+ assert.equal(reordered.status,200,await reordered.clone().text());
+ assert.equal(h.config.tasks[0].id,'added');
  child.emit('close',0);
 });

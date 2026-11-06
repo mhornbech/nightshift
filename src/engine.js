@@ -25,7 +25,7 @@ export class Nightshift {
  }
  async applyTaskEdit(id,updatedTask){
   const task=this.config.tasks.find(item=>item.id===id);
-  if(!task)throw Error(`Cannot update unknown task "${id}"`);
+  if(!task){this.config.tasks.push({...updatedTask});return;}
   Object.assign(task,updatedTask);
   if(this.state){
    event(this.state,'task_edited',{task:id});
@@ -68,14 +68,29 @@ export class Nightshift {
   this.persistQueue=write.catch(()=>{});
   await write;
  }
- async preflight(){
+ async ensureSession(entry,{create=true}={}){
+  if(entry.session){
+   try{await this.oc.session(entry.session,entry.directory);return;}
+   catch(error){if(error.status!==404&&!/HTTP 404/.test(error.message??''))throw error;}
+  }
+  if(!create)return;
+  entry.session=(await this.oc.createSession(entry.directory,entry.id?`Nightshift: ${entry.title??entry.id}`:'Nightshift Supervisor',entry.model??this.config.defaultModel)).id;
+  if(this.paths.config){
+   const saved=JSON.parse(await fs.readFile(this.paths.config,'utf8'));
+   if(entry.id){const task=saved.tasks.find(task=>task.id===entry.id);if(task)task.session=entry.session;}
+   else saved.supervisor.session=entry.session;
+   const temporary=`${this.paths.config}.${process.pid}.session.tmp`;
+   await fs.writeFile(temporary,JSON.stringify(saved,null,2),{mode:0o600});
+   await fs.rename(temporary,this.paths.config);
+  }
+ }
+ async preflight({createSessions=false}={}){
   const completed=new Set(['accepted','blocked','budget_exhausted','needs_human_review']);
   const tasks=this.config.tasks.filter(task=>!completed.has(this.state?.tasks?.[task.id]?.status));
   const entries=[this.config.supervisor,...tasks];
   for(const s of entries){
    await fs.access(s.directory);
-   if(!s.session)throw Error(`Task "${s.id}" has no OpenCode session; start it from the Nightshift UI to create one`);
-   await this.oc.session(s.session,s.directory);
+   await this.ensureSession(s,{create:createSessions});
   }
   await this.assertGloballyIdle();
  }
@@ -85,7 +100,9 @@ export class Nightshift {
   const busy=activeSessions(statuses);
   if(busy.length)throw Error(`Active OpenCode session(s): ${busy.join(', ')}. Nightshift will not overlap.`);
   for(const entry of [this.config.supervisor,...this.config.tasks].filter(entry=>entry.session)){
-   const pending=await this.oc.pendingInteractions(entry.session,entry.directory);
+   let pending;
+   try{pending=await this.oc.pendingInteractions(entry.session,entry.directory);}
+   catch(error){if(error.status===404||/HTTP 404/.test(error.message??''))continue;throw error;}
    if(pending.permissions||pending.forms)throw Error(`Session ${entry.session} has pending ${pending.permissions?'permission request(s)':''}${pending.permissions&&pending.forms?' and ':''}${pending.forms?'question/form(s)':''}. Resolve them before Nightshift runs.`);
   }
  }
@@ -135,6 +152,7 @@ export class Nightshift {
  async call(entry,prompt,deadline,{supervisor=false,allowStop=false}={}){
   await this.waitForGlobalIdle(deadline,{allowStop});
   this.assertTaskNotRestarted();
+  await this.ensureSession(entry);
   if(supervisor)await this.ensureSupervisorReadOnly();
   const before=await this.oc.messages(entry.session,entry.directory);
   const known=new Set(before.map(m=>m.info?.id??m.id));
@@ -167,7 +185,8 @@ export class Nightshift {
         // Only recover when the API reports idle; never send a second prompt while busy.
         await this.assertGloballyIdle();
         this.assertTaskNotRestarted();
-        if(supervisor)await this.ensureSupervisorReadOnly();
+        await this.ensureSession(entry);
+  if(supervisor)await this.ensureSupervisorReadOnly();
         if(this.stopRequested&&!allowStop)throw new StopRequested('Stopped by user');
         await this.oc.prompt(entry.session,entry.directory,'[Nightshift recovery] Continue the current task. If finished, give a concise completion summary. If blocked, explain why.');
         recovered++;firstIdleAt=null;
@@ -232,7 +251,7 @@ export class Nightshift {
    this.markReady();
    const stopAt=this.clock()+(this.config.maxRunMinutes??1440)*60000;
    await this.waitForGlobalIdle(stopAt);
-   await this.preflight();
+   await this.preflight({createSessions:true});
    const taskQueue=[...this.config.tasks].sort((a,b)=>(a.priority??100)-(b.priority??100)).map(task=>task.id);
    const queued=new Set(taskQueue);
    while(taskQueue.length){
@@ -252,7 +271,7 @@ export class Nightshift {
      event(this.state,'task_restarted',{task:t.id});
     }
     if(['accepted','blocked','budget_exhausted','needs_human_review'].includes(x.status)){this.activeTaskId=null;continue;}
-    if(!t.session){x.status='needs_human_review';x.lastReason='No OpenCode developer session is assigned. Start the task from the Nightshift UI to create one.';await this.persist();this.activeTaskId=null;continue;}
+    await this.ensureSession(t);
     let until=t.maxMinutes==null?stopAt:Math.min(stopAt,this.clock()+t.maxMinutes*60000-x.elapsedMs);
     if(until<=this.clock()){x.status='budget_exhausted';await this.persist();this.activeTaskId=null;continue;}
     while(this.clock()<until){
@@ -310,6 +329,10 @@ export class Nightshift {
     if(x.status==='pending'&&this.clock()>=until){x.status='budget_exhausted';await this.persist();}
     this.activeTaskId=null;
     if(once)break;
+    for(const task of [...this.config.tasks].sort((a,b)=>(a.priority??100)-(b.priority??100))){
+     if(!this.state.tasks[task.id]&&!queued.has(task.id)){taskQueue.push(task.id);queued.add(task.id);}
+    }
+    taskQueue.sort((a,b)=>(this.config.tasks.find(t=>t.id===a)?.priority??100)-(this.config.tasks.find(t=>t.id===b)?.priority??100));
     for(const restartId of this.restartRequests){
      if(!queued.has(restartId)){taskQueue.push(restartId);queued.add(restartId);}
     }

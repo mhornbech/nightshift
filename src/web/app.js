@@ -115,7 +115,7 @@ function renderTasks(data,refreshDetails=false){
  container.replaceChildren();
  const details=byId('task-details');
  const tasks=data.config.tasks;
- byId('add-task').disabled=data.runtime.running||data.runtime.starting||!data.projects.length;
+ byId('add-task').disabled=!data.projects.length;
  const orderedTasks=[...tasks].sort((a,b)=>(a.priority??100)-(b.priority??100));
  if(newTaskDraft)orderedTasks.push({...newTaskDraft,...taskDrafts.get(newTaskDraft.id),isDraft:true});
  byId('task-count').textContent=`${orderedTasks.length} ${orderedTasks.length===1?'opgave':'opgaver'}`;
@@ -132,6 +132,7 @@ function renderTasks(data,refreshDetails=false){
   const state=data.state.tasks?.[task.id]??{};
   const taskTitle=task.title||(task.isDraft?'Ny opgave':task.id);
   const card=element('article',task.isDraft?'task-card new-task':'task-card');
+  card.dataset.taskId=task.id;
   card.tabIndex=0;
   card.setAttribute('aria-label',`Vælg opgave ${taskTitle}`);
   card.classList.toggle('selected',task.id===selectedTaskId);
@@ -141,8 +142,8 @@ function renderTasks(data,refreshDetails=false){
   });
   const top=element('div','task-top');
   const leading=element('div','task-leading');
-  card.draggable=!isBusy&&!task.isDraft;
-  card.title=isBusy?'Kan ikke ændre rækkefølge under kørsel':'Træk for at ændre rækkefølge. Brug Alt + piletaster med tastaturet.';
+  card.draggable=!task.isDraft;
+  card.title='Træk for at ændre rækkefølge. Brug Alt + piletaster med tastaturet.';
   card.addEventListener('keydown',event=>{
    if(event.target!==card||!card.draggable||!event.altKey||!['ArrowUp','ArrowDown'].includes(event.key))return;
    event.preventDefault();
@@ -176,7 +177,7 @@ function renderTasks(data,refreshDetails=false){
    draggedTaskId=null;
    card.classList.remove('dragging');
    const after=event.clientY>card.getBoundingClientRect().top+card.offsetHeight/2;
-   if(!isBusy&&!task.isDraft&&from&&from!==task.id)void reorderTasks(from,task.id,after);
+   if(!task.isDraft&&from&&from!==task.id)void reorderTasks(from,task.id,after);
   });
   const status=task.isDraft?'pending':state.status??'pending';
   card.append(top,element('span',`badge ${status}`,task.isDraft?'Ikke gemt':taskStatusLabels[status]??'Ukendt status'),element('p','task-goal',task.goal|| (task.isDraft?'Udfyld titel og beskrivelse i panelet.':'')));
@@ -184,6 +185,8 @@ function renderTasks(data,refreshDetails=false){
   const projectPath=task.projectPath??data.projects.find(project=>project.directory===task.directory)?.relativePath??task.directory;
   card.append(element('span','task-project',projectPath));
   if(task.session)card.append(element('span','task-session',sessionTitle??'OpenCode-session'));
+  const dirty=element('span','badge unsaved','Ikke-gemte ændringer');
+  dirty.dataset.unsaved=task.id;dirty.hidden=!task.isDraft&&!taskDrafts.has(task.id);card.append(dirty);
   container.append(card);
  }
  renderTaskDetails(orderedTasks.find(task=>task.id===selectedTaskId),data,refreshDetails);
@@ -229,6 +232,8 @@ function renderTaskDetails(task,data,refreshDetails=false){
  const draft=taskDrafts.get(task.id)??task;
  const form=element('form','details-form');
  form.dataset.taskForm=task.id;
+ const dirty=element('div','badge unsaved','Ikke-gemte ændringer');
+ dirty.dataset.unsaved=task.id;dirty.setAttribute('role','status');dirty.hidden=!isNew&&!taskDrafts.has(task.id);form.append(dirty);
  const titleLabel=element('label','details-field','Titel');
  const titleInput=element('input','details-input');
  titleInput.name='title';titleInput.required=true;titleInput.maxLength=120;titleInput.value=draft.title??(isNew?'':task.title??task.id);
@@ -300,19 +305,27 @@ function renderTaskDetails(task,data,refreshDetails=false){
   actions.append(cancel);
  }else{
   const remove=element('button','button button-quiet','Slet');
-  remove.type='button';remove.disabled=Boolean(data.runtime.running||data.runtime.starting);remove.addEventListener('click',()=>deleteTask(task.id));
+  remove.type='button';remove.addEventListener('click',()=>deleteTask(task.id));
   actions.append(remove);
  }
  form.append(actions);
- form.addEventListener('input',()=>taskDrafts.set(task.id,readTaskDraft(form)));
+ const baseline={title:task.title??task.id,directory:task.directory,goal:task.goal,minMinutes:task.minMinutes??null,maxMinutes:task.maxMinutes??null,session:task.session??null,model:task.session?null:task.model??null};
+ const trackDraft=()=>{
+  const values=readTaskDraft(form);
+  const changed=isNew||JSON.stringify(values)!==JSON.stringify(baseline);
+  if(changed)taskDrafts.set(task.id,values);else taskDrafts.delete(task.id);
+  document.querySelectorAll('[data-unsaved]').forEach(node=>{if(node.dataset.unsaved===task.id)node.hidden=!changed;});
+  syncTaskRestartButton(form,task,currentData);
+ };
+ form.addEventListener('input',trackDraft);
  form.addEventListener('change',async event=>{
-  taskDrafts.set(task.id,readTaskDraft(form));
+  trackDraft();
   if(event.target===projectSelect){
    newModel=null;
    sessionSelect.replaceChildren(new Option('Henter sessioner…',''));
    syncModel();
    sessionSelect.disabled=true;
-   taskDrafts.set(task.id,readTaskDraft(form));
+   trackDraft();
    try{
     await loadProjectSessions(projectSelect.value);
     updateSessionOptions(sessionSelect,projectSelect.value);
@@ -322,7 +335,7 @@ function renderTaskDetails(task,data,refreshDetails=false){
    }finally{
     sessionSelect.disabled=false;
     syncModel();
-    taskDrafts.set(task.id,readTaskDraft(form));
+    trackDraft();
    }
   }
  });
@@ -448,7 +461,7 @@ async function saveTask(task,form){
   if(isNew)newTaskDraft=null;
   selectedTaskId=id;
   showNotice('Opgave gemt. Supervisoren vurderer resultatet op mod den opdaterede beskrivelse.');
-  await refresh();
+  await refresh(true);
  }catch(error){showNotice(error.message,true);}
 }
 
@@ -476,7 +489,7 @@ function renderDefaultModel(data){
  const selected=data.config.defaultModel;
  if(selected&&!Array.from(select.options).some(option=>option.value===modelKey(selected)))select.add(new Option(`${selected.providerID} / ${selected.id}`,modelKey(selected)));
  select.value=selected?modelKey(selected):'';
- select.disabled=Boolean(data.runtime.running||data.runtime.starting||data.runtime.stopping||!data.openCode.connected||!defaultModels);
+ select.disabled=Boolean(!data.openCode.connected||!defaultModels);
 }
 
 function render(data){
