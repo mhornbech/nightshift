@@ -24,6 +24,7 @@ export function validateConfig(c) {
   if (!c.supervisor?.session || !c.supervisor?.directory) throw Error('supervisor.session and supervisor.directory required');
   if (!c.server?.url || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(c.server.url)) throw Error('server.url must be localhost');
   if(c.defaultModel!=null&&(!c.defaultModel.id||typeof c.defaultModel.id!=='string'||!c.defaultModel.providerID||typeof c.defaultModel.providerID!=='string'))throw Error('invalid default model');
+  if(c.maxRunMinutes!=null&&(!Number.isFinite(c.maxRunMinutes)||c.maxRunMinutes<=0))throw Error('maxRunMinutes must be positive');
   const ids = new Set();
   for (const t of c.tasks) {
     if (!t.id || ids.has(t.id) || !t.directory || !t.goal || (t.session!=null&&typeof t.session!=='string')) throw Error('invalid/duplicate task: '+t.id);

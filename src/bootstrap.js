@@ -6,9 +6,9 @@ export function defaultConfig(){
  return {
   server:{url:'http://127.0.0.1:4096'},
   supervisor:{session:null,directory:'.nightshift/supervisor'},
-  maxRunMinutes:1440,
+  maxRunMinutes:null,
   pollMs:3000,
-  watchdog:{idleGraceMs:3000,emptyResponseGraceMs:15000,busyNoProgressMs:900000,maxRecoveries:2},
+  watchdog:{idleGraceMs:3000,emptyResponseGraceMs:15000,busyNoProgressMs:900000,maxRecoveries:2,settleAfterDeadlineMs:300000,handoverWaitIdleMs:300000,handoverBudgetMs:300000},
   tasks:[]
  };
 }

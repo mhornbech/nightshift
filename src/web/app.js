@@ -492,9 +492,13 @@ function renderDefaultModel(data){
  select.disabled=Boolean(!data.openCode.connected||!defaultModels);
 }
 
+function renderMaxRunMinutes(data){
+ byId('max-run-minutes').value=(data.config.maxRunMinutes??null)===null?'':data.config.maxRunMinutes;
+}
 function render(data){
  currentData=data;
  renderDefaultModel(data);
+ renderMaxRunMinutes(data);
  const workspacePath=byId('workspace-path');
  workspacePath.textContent=data.workspaceRoot;
  workspacePath.title=data.workspaceRoot;
@@ -631,6 +635,16 @@ byId('default-model').addEventListener('change',async event=>{
   showNotice('Standardmodel gemt.');
  }catch(error){showNotice(error.message,true);}
  finally{savingDefaultModel=false;await refresh();}
+});
+byId('max-run-minutes').addEventListener('change',async event=>{
+ const field=event.target;
+ const value=field.value===''?null:Math.max(1,Math.floor(Number(field.value)));
+ field.disabled=true;
+ try{
+  await post('/api/settings',{maxRunMinutes:value});
+  showNotice(value===null?'Maksimaltidslimit nulstillet.':'Maksimaltidslimit gemt.');
+ }catch(error){showNotice(error.message,true);}
+ finally{field.disabled=false;await refresh();}
 });
 byId('add-task').addEventListener('click',()=>void addTaskDraft());
 byId('copy-supervisor').addEventListener('click',()=>void copySessionCommand(currentData?.config.supervisor));

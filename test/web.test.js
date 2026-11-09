@@ -556,6 +556,19 @@ test('workspace default model is persisted, validated and used only for new sess
  assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).defaultModel,null);
 });
 
+test('maxRunMinutes persists and is exposed in the dashboard config',async t=>{
+ const h=await setup(t);
+ const setResponse=await post(h.origin,'/api/settings',{maxRunMinutes:240});
+ assert.equal(setResponse.status,200,await setResponse.clone().text());
+ assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).maxRunMinutes,240);
+ const dashboard=await (await fetch(h.origin+'/api/dashboard')).json();
+ assert.equal(dashboard.config.maxRunMinutes,240);
+ const reset=await post(h.origin,'/api/settings',{maxRunMinutes:null});
+ assert.equal(reset.status,200);
+ assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).maxRunMinutes,null);
+ assert.equal((await post(h.origin,'/api/settings',{maxRunMinutes:-1})).status,400);
+});
+
 test('a live start recreates a missing supervisor session before launching the run',async t=>{
  let child;
  const h=await setup(t,{spawnRun:()=>{

@@ -123,8 +123,8 @@ textarea.details-input { resize:vertical; line-height:1.45; }
 .task-card[draggable="true"]:active { cursor:grabbing; }
 
 .default-model-field { display:flex; align-items:center; gap:8px; min-width:0; flex:1; color:var(--muted); font-size:11px; }
-.default-model-field select { width:100%; max-width:340px; min-width:0; }
-@media (max-width:760px) { .run-card { flex-wrap:wrap; } .default-model-field { flex-basis:65%; } }
+.default-model-field select, .default-model-field input { width:100%; max-width:340px; min-width:0; }
+@media (max-width:760px) { .run-card { flex-wrap:wrap; } .default-model-field { flex-basis:100%; } }
 
 .unsaved{background:#fff0c2;color:#704500;border:1px solid #d89d23;font-weight:700;}
 [hidden]{display:none!important;}
