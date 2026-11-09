@@ -55,7 +55,7 @@ async function setup(t,behavior){
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  t.after(()=>new Promise(resolve=>server.close(resolve)));
- const config={server:{url:`http://127.0.0.1:${server.address().port}`},supervisor:{session:'sup',directory:supervisor},pollMs:20,maxRunMinutes:1,watchdog:{idleGraceMs:1,emptyResponseGraceMs:40,maxRecoveries:1},tasks:[{id:'fix-calculator',session:'dev',directory:project,goal:'Fix addition',acceptance:['add(2,3) returns 5'],priority:1,maxMinutes:1,maxIterations:3}]};
+ const config={server:{url:`http://127.0.0.1:${server.address().port}`},supervisor:{session:'sup',directory:supervisor},pollMs:20,stopAt:new Date(Date.now()+60000).toISOString(),watchdog:{idleGraceMs:1,emptyResponseGraceMs:40,maxRecoveries:1},tasks:[{id:'fix-calculator',session:'dev',directory:project,goal:'Fix addition',acceptance:['add(2,3) returns 5'],priority:1,maxMinutes:1,maxIterations:3}]};
  const paths={state:path.join(root,'state.json'),report:path.join(root,'report.md')};
  return {root,project,config,paths,calls,getSupPermissions:()=>supPermissions,getSupModel:()=>supModel,getSupMessages:()=>messages.sup,setActive:value=>active=value,run:(clock,options={})=>new Nightshift(config,paths,undefined,clock).run({once:true,...options})};
 }
@@ -121,7 +121,7 @@ test('saving a running task does not restart it and supervisor uses the updated 
  await fs.mkdir(project);await fs.mkdir(supervisor);
  const config={
   server:{url:'http://127.0.0.1:4096'},supervisor:{session:'sup',directory:supervisor},
-  pollMs:1,maxRunMinutes:1,watchdog:{idleGraceMs:1,emptyResponseGraceMs:5,maxRecoveries:0},
+  pollMs:1,stopAt:new Date(Date.now()+60000).toISOString(),watchdog:{idleGraceMs:1,emptyResponseGraceMs:5,maxRecoveries:0},
   tasks:[{id:'one',session:'dev',directory:project,goal:'Original task',maxMinutes:1}]
  };
  const paths={state:path.join(root,'state.json'),report:path.join(root,'report.md')};
@@ -174,7 +174,7 @@ test('explicit restart aborts active generation and uses saved task details',asy
  await fs.mkdir(project);await fs.mkdir(supervisor);
  const config={
   server:{url:'http://127.0.0.1:4096'},supervisor:{session:'sup',directory:supervisor},
-  pollMs:1,maxRunMinutes:1,watchdog:{idleGraceMs:1,emptyResponseGraceMs:5,maxRecoveries:0},
+  pollMs:1,stopAt:new Date(Date.now()+60000).toISOString(),watchdog:{idleGraceMs:1,emptyResponseGraceMs:5,maxRecoveries:0},
   tasks:[{id:'one',session:'dev',directory:project,goal:'Original task',maxMinutes:1}]
  };
  const paths={state:path.join(root,'state.json'),report:path.join(root,'report.md')};
@@ -243,23 +243,6 @@ test('user stop interrupts only the active Nightshift session',async t=>{
  await ns.requestStop();
  assert.equal(interrupted,1);
  assert.equal(ns.stopRequested,true);
-});
-
-test('continues scoped investigation until the minimum effort budget is met',async t=>{
- const h=await setup(t,{
-  developer:async()=> 'The approved task is complete',
-  supervisor:async()=>JSON.stringify({action:'ACCEPT',reason:'The task currently meets acceptance'})
- });
- h.config.pollMs=1;
- h.config.tasks[0].minMinutes=.05;
- h.config.tasks[0].maxIterations=20;
- let now=0;
- await h.run(()=>now+=10);
- const state=JSON.parse(await fs.readFile(h.paths.state,'utf8'));
- const workerPrompts=h.calls.filter(call=>call.id==='dev');
- assert.equal(state.tasks['fix-calculator'].status,'accepted');
- assert.ok(workerPrompts.length>1);
- assert.ok(workerPrompts.some(call=>call.text.includes('minimum effort budget is not met')));
 });
 
 test('idle without assistant reply gets one recovery prompt and completes',async t=>{

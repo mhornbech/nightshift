@@ -41,7 +41,7 @@ async function persistConfig(configPath,config){
  const current=JSON.parse(await fs.readFile(configPath,'utf8'));
  const workspaceRoot=workspaceRootForConfig(configPath);
  current.defaultModel=config.defaultModel??null;
-  if(config.maxRunMinutes!==undefined)current.maxRunMinutes=config.maxRunMinutes??null;
+  if(config.stopAt!==undefined)current.stopAt=config.stopAt??null;
  current.tasks=config.tasks.map(task=>({...task,directory:path.relative(workspaceRoot,task.directory)||'.'}));
  delete current.projectsRoot;
  const normalized={
@@ -269,7 +269,7 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
     respond(200,{
      workspaceRoot,
      config:{
-     maxRunMinutes:config.maxRunMinutes??null,
+     stopAt:config.stopAt??null,
       defaultModel:config.defaultModel??null,
       tasks:config.tasks.map(({id,title,goal,directory,session,model,priority,minMinutes,maxMinutes})=>({id,title:title??id,goal,directory,projectPath:path.relative(workspaceRoot,directory)||'.',session,model:model??null,priority:priority??100,minMinutes:minMinutes??null,maxMinutes:maxMinutes??null})),
       supervisor:{session:config.supervisor.session,directory:config.supervisor.directory}
@@ -306,19 +306,27 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
      if(runtime.starting||runtime.stopping)throw requestError(409,'Nightshift is starting or stopping');
      const unlock=runtime.running?async()=>{}:await acquireLock(paths.state+'.lock');
      try{
-      if(runtime.starting||runtime.stopping)throw requestError(409,'Nightshift is starting or stopping');
-      const model=body.defaultModel??null;
-      if(model!==null){
-       if(typeof model!=='object'||typeof model.id!=='string'||typeof model.providerID!=='string'||Object.keys(model).some(key=>!['id','providerID'].includes(key)))throw requestError(400,'Invalid default model');
-       const models=await oc.models(workspaceRootForConfig(configPath));
-       if(!models.some(item=>item.id===model.id&&item.providerID===model.providerID))throw requestError(400,'Selected model is not available');
-      }
-      const maxRunMinutes=body.maxRunMinutes===undefined||body.maxRunMinutes===''||body.maxRunMinutes===null?null:Number(body.maxRunMinutes);
-      if(maxRunMinutes!==null&&(typeof maxRunMinutes!=='number'||!Number.isFinite(maxRunMinutes)||maxRunMinutes<=0))throw requestError(400,'maxRunMinutes must be a positive number');
-      await persistConfig(configPath,{...config,defaultModel:model,maxRunMinutes});
-      config.defaultModel=model; if(maxRunMinutes!==undefined)config.maxRunMinutes=maxRunMinutes;
-      if(runtime.running){await queueTaskEdit(paths,null,'sync');runChild?.kill('SIGUSR1');}
-      respond(200,{defaultModel:model,maxRunMinutes});return;
+       // Each control (model, stop-at) only sends its own field; a missing field keeps its current value.
+       if(runtime.starting||runtime.stopping)throw requestError(409,'Nightshift is starting or stopping');
+       const next={...config};
+       if('defaultModel' in body){
+        const model=body.defaultModel??null;
+        if(model!==null){
+         if(typeof model!=='object'||typeof model.id!=='string'||typeof model.providerID!=='string'||Object.keys(model).some(key=>!['id','providerID'].includes(key)))throw requestError(400,'Invalid default model');
+         const models=await oc.models(workspaceRootForConfig(configPath));
+         if(!models.some(item=>item.id===model.id&&item.providerID===model.providerID))throw requestError(400,'Selected model is not available');
+        }
+        next.defaultModel=model;
+       }
+       if('stopAt' in body){
+        let stopAt=body.stopAt??null;
+        if(stopAt!==null){stopAt=String(stopAt).trim(); if(stopAt==='')stopAt=null; else if(!Number.isFinite(Date.parse(stopAt)))throw requestError(400,'Stop deadline is not a valid date and time');}
+        next.stopAt=stopAt;
+       }
+       config.defaultModel=next.defaultModel;config.stopAt=next.stopAt;
+       await persistConfig(configPath,next);
+       if(runtime.running){await queueTaskEdit(paths,null,'sync');runChild?.kill('SIGUSR1');}
+       respond(200,{defaultModel:next.defaultModel,stopAt:next.stopAt});return;
      }finally{await unlock();}
     }
     const taskCollection=url.pathname==='/api/tasks';

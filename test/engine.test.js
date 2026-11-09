@@ -44,6 +44,21 @@ test('configuration accepts omitted task time limits',()=>{
  const task={...config.tasks[0],minMinutes:null,maxMinutes:null};
  assert.equal(validateConfig({...config,tasks:[task]}).tasks[0].maxMinutes,null);
 });
+test('runStopAt is unset by default and reflects live stopAt changes',()=>{
+ const n=new Nightshift({...config,stopAt:null},{},{});
+ // No stopAt (null or absent) means "no limit".
+ assert.equal(n.runStopAt(),Infinity);
+ n.config.stopAt='2030-01-02T03:04';
+ assert.equal(n.runStopAt(),Date.parse('2030-01-02T03:04'));
+ // A change made while a run is active takes effect immediately: the deadline is read live.
+ n.config.stopAt='2032-06-07T08:09';
+ assert.equal(n.runStopAt(),Date.parse('2032-06-07T08:09'));
+ n.config.stopAt=null;
+ assert.equal(n.runStopAt(),Infinity);
+ // An unparseable value falls back to no limit rather than crashing the run.
+ n.config.stopAt='not-a-date';
+ assert.equal(n.runStopAt(),Infinity);
+});
 test('editing a started task never aborts or schedules a restart',async t=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-edit-active-'));
  t.after(()=>fs.rm(root,{recursive:true,force:true}));

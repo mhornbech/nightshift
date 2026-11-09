@@ -19,7 +19,7 @@ export function parseSupervisor(text){
 }
 class StopRequested extends Error {}
 class TaskRestartRequested extends Error {}
-// A time budget (per-task maxMinutes or the run's maxRunMinutes) was reached while a
+// A time budget (per-task maxMinutes or the run's stopAt) was reached while a
 // worker generation was still in flight. This is an expected, recoverable outcome —
 // not a failure: the in-flight session was allowed to settle and its work is preserved,
 // so the task is left resumable rather than marked as needing manual review.
@@ -27,6 +27,15 @@ class BudgetReached extends Error {}
 export class Nightshift {
  constructor(config,paths,oc=new OpenCode(config.server),clock=()=>Date.now()){
   this.config=config;this.paths=paths;this.oc=oc;this.clock=clock;this.state=null;this.ready=new Promise(resolve=>{this.markReady=resolve;});this.persistQueue=Promise.resolve();this.stopRequested=false;this.activeEntry=null;this.activeTaskId=null;this.activeCallTaskId=null;this.restartRequests=new Set();this.restartOperations=new Map();
+ }
+ // Absolute run deadline in ms, or Infinity when unset (the default). Reading it fresh each
+ // call means a "stop at" change made while a run is active takes effect immediately: the
+ // deadline can be extended or shortened live, not just at run start.
+ runStopAt(){
+  const value=this.config.stopAt;
+  if(value==null||value==='')return Infinity;
+  const stamp=Date.parse(value);
+  return Number.isFinite(stamp)?stamp:Infinity;
  }
  async applyTaskEdit(id,updatedTask){
   const task=this.config.tasks.find(item=>item.id===id);
@@ -305,9 +314,8 @@ export class Nightshift {
     this.state={...run,...this.state,runId:run.runId,startedAt:run.startedAt,tasks:this.state.tasks??{},events:[...(this.state.events??[]),...run.events]};
    }
    this.markReady();
-   // An unset maxRunMinutes means "no limit" (the default); set it only as an explicit run cap.
-   const stopAt=this.config.maxRunMinutes==null?Infinity:this.clock()+this.config.maxRunMinutes*60000;
-   await this.waitForGlobalIdle(stopAt);
+   // An unset stopAt means "no limit" (the default); set it only as an explicit run deadline.
+   await this.waitForGlobalIdle(this.runStopAt());
    await this.preflight({createSessions:true});
    const taskQueue=[...this.config.tasks].sort((a,b)=>(a.priority??100)-(b.priority??100)).map(task=>task.id);
    const queued=new Set(taskQueue);
@@ -320,7 +328,7 @@ export class Nightshift {
     this.restartOperations.delete(t.id);
     this.activeTaskId=t.id;
     if(this.stopRequested)break;
-    if(this.clock()>=stopAt)break;
+    if(this.clock()>=this.runStopAt())break;
     const x=this.state.tasks[t.id]??{status:'pending',iterations:0,elapsedMs:0,recoveries:0};this.state.tasks[t.id]=x;
     if(this.restartRequests.delete(t.id)){
      x.status='pending';x.iterations=0;x.elapsedMs=0;x.recoveries=0;x.nextInstruction=null;delete x.projectInstructions;
@@ -329,7 +337,7 @@ export class Nightshift {
     }
     if(['accepted','blocked','budget_exhausted','needs_human_review'].includes(x.status)){this.activeTaskId=null;continue;}
     await this.ensureSession(t);
-    let until=t.maxMinutes==null?stopAt:Math.min(stopAt,this.clock()+t.maxMinutes*60000-x.elapsedMs);
+    let until=t.maxMinutes==null?this.runStopAt():Math.min(this.runStopAt(),this.clock()+t.maxMinutes*60000-x.elapsedMs);
     if(until<=this.clock()){x.status='budget_exhausted';await this.persist();this.activeTaskId=null;continue;}
     while(this.clock()<until){
      const start=this.clock();
@@ -384,7 +392,7 @@ export class Nightshift {
      }
      finally{if(!restarted)x.elapsedMs+=Math.max(0,this.clock()-start);await this.persist();}
      if(restarted){
-      until=t.maxMinutes==null?stopAt:Math.min(stopAt,this.clock()+t.maxMinutes*60000);
+      until=t.maxMinutes==null?this.runStopAt():Math.min(this.runStopAt(),this.clock()+t.maxMinutes*60000);
       continue;
      }
      if(x.status!=='pending'||this.stopRequested)break;

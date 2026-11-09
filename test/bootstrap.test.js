@@ -41,7 +41,7 @@ test('first-run initialization creates one supervisor session and a default work
  assert.equal(config.supervisor.session,'existing-supervisor-session');
  assert.deepEqual(config.tasks,[]);
  assert.equal(config.server.url,'http://127.0.0.1:4096');
- assert.equal(config.maxRunMinutes,null);
+ assert.equal(config.stopAt,null);
  assert.equal('maxReadRounds' in config,false);
  assert.deepEqual(JSON.parse(await fs.readFile(configPath,'utf8')),config);
  assert.equal((await fs.stat(configPath)).mode&0o777,0o600);

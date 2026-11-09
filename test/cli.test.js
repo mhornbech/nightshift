@@ -102,7 +102,7 @@ test('a run recreates a missing supervisor session before doing anything else',a
  await fs.writeFile(configPath,JSON.stringify({
   server:{url:`http://127.0.0.1:${api.address().port}`},
   supervisor:{session:'stale-supervisor',directory:'.nightshift/supervisor'},
-  maxRunMinutes:60,
+  stopAt:new Date(Date.now()+60*60000).toISOString(),
   pollMs:3000,
   watchdog:{idleGraceMs:3000,emptyResponseGraceMs:15000,busyNoProgressMs:900000,maxRecoveries:2},
   tasks:[]

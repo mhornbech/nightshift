@@ -31,7 +31,7 @@ function watchTaskEdits(ns){
     if(process.env.NIGHTSHIFT_SERVER_URL)latestData.server.url=process.env.NIGHTSHIFT_SERVER_URL;
     const latest=validateConfig(resolveConfigPaths(latestData,workspaceRootForConfig(configPath)));
     const task=latest.tasks.find(item=>item.id===commandData.taskId);
-    if(commandData.action==='sync'){ns.config.defaultModel=latest.defaultModel;ns.config.tasks=latest.tasks.map(updated=>{const current=ns.config.tasks.find(task=>task.id===updated.id);return current?Object.assign(current,updated):updated;});await fs.rm(path.join(paths.taskEdits,file));continue;}
+    if(commandData.action==='sync'){ns.config.defaultModel=latest.defaultModel;ns.config.stopAt=latest.stopAt??null;ns.config.tasks=latest.tasks.map(updated=>{const current=ns.config.tasks.find(task=>task.id===updated.id);return current?Object.assign(current,updated):updated;});await fs.rm(path.join(paths.taskEdits,file));continue;}
     if(!task) {await fs.rm(path.join(paths.taskEdits,file));continue;}
     if(commandData.action==='restart')await ns.requestTaskRestart(commandData.taskId);
     else await ns.applyTaskEdit(commandData.taskId,task);

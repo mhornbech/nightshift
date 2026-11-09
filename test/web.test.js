@@ -556,17 +556,20 @@ test('workspace default model is persisted, validated and used only for new sess
  assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).defaultModel,null);
 });
 
-test('maxRunMinutes persists and is exposed in the dashboard config',async t=>{
+test('stopAt datetime persists, is exposed in the dashboard config, and coexists with the model',async t=>{
  const h=await setup(t);
- const setResponse=await post(h.origin,'/api/settings',{maxRunMinutes:240});
+ const when='2026-11-09T23:30';
+ const setResponse=await post(h.origin,'/api/settings',{stopAt:when});
  assert.equal(setResponse.status,200,await setResponse.clone().text());
- assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).maxRunMinutes,240);
+ assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).stopAt,when);
+ assert.deepEqual(JSON.parse(await fs.readFile(h.configPath,'utf8')).defaultModel,null);
  const dashboard=await (await fetch(h.origin+'/api/dashboard')).json();
- assert.equal(dashboard.config.maxRunMinutes,240);
- const reset=await post(h.origin,'/api/settings',{maxRunMinutes:null});
+ assert.equal(dashboard.config.stopAt,when);
+ assert.equal((await post(h.origin,'/api/settings',{stopAt:'not-a-date'})).status,400);
+ assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).stopAt,when);
+ const reset=await post(h.origin,'/api/settings',{stopAt:null});
  assert.equal(reset.status,200);
- assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).maxRunMinutes,null);
- assert.equal((await post(h.origin,'/api/settings',{maxRunMinutes:-1})).status,400);
+ assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).stopAt,null);
 });
 
 test('re-saving a task with an unchanged session does not re-validate against the project list',async t=>{

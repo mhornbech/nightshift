@@ -492,13 +492,21 @@ function renderDefaultModel(data){
  select.disabled=Boolean(!data.openCode.connected||!defaultModels);
 }
 
-function renderMaxRunMinutes(data){
- byId('max-run-minutes').value=(data.config.maxRunMinutes??null)===null?'':data.config.maxRunMinutes;
+function toInputDatetime(value){
+ if(!value)return'';
+ const d=new Date(value);
+ if(!Number.isFinite(d.getTime()))return String(value);
+ const pad=n=>String(n).padStart(2,'0');
+ return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function renderStopAt(data){
+ if(byId('stop-at').dataset.saving)return;
+ byId('stop-at').value=toInputDatetime(data.config.stopAt??null);
 }
 function render(data){
  currentData=data;
  renderDefaultModel(data);
- renderMaxRunMinutes(data);
+ renderStopAt(data);
  const workspacePath=byId('workspace-path');
  workspacePath.textContent=data.workspaceRoot;
  workspacePath.title=data.workspaceRoot;
@@ -636,15 +644,16 @@ byId('default-model').addEventListener('change',async event=>{
  }catch(error){showNotice(error.message,true);}
  finally{savingDefaultModel=false;await refresh();}
 });
-byId('max-run-minutes').addEventListener('change',async event=>{
+byId('stop-at').addEventListener('change',async event=>{
  const field=event.target;
- const value=field.value===''?null:Math.max(1,Math.floor(Number(field.value)));
+ const value=field.value===''?null:field.value;
+ field.dataset.saving='1';
  field.disabled=true;
  try{
-  await post('/api/settings',{maxRunMinutes:value});
-  showNotice(value===null?'Maksimaltidslimit nulstillet.':'Maksimaltidslimit gemt.');
+  await post('/api/settings',{stopAt:value});
+  showNotice(value===null?'Stop-tidspunkt nulstillet.':'Stop-tidspunkt gemt.');
  }catch(error){showNotice(error.message,true);}
- finally{field.disabled=false;await refresh();}
+ finally{delete field.dataset.saving;field.disabled=false;await refresh();}
 });
 byId('add-task').addEventListener('click',()=>void addTaskDraft());
 byId('copy-supervisor').addEventListener('click',()=>void copySessionCommand(currentData?.config.supervisor));

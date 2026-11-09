@@ -22,7 +22,7 @@
       <div class="run-card">
         <div class="run-indicator"><i id="run-indicator"></i><span id="run-label">Henter status</span></div>
         <label class="default-model-field" for="default-model"><select id="default-model" class="details-input" aria-label="Standardmodel"><option value="">OpenCodes standardmodel</option></select></label>
-        <label class="default-model-field max-run-field" for="max-run-minutes"><span>Max minutter</span><input id="max-run-minutes" class="details-input" type="number" min="1" step="1" placeholder="Ingen grænse" aria-label="Maksimum minutter (blank = ingen grænse)"></label>
+        <label class="default-model-field stop-at-field" for="stop-at"><span>Stop kl.</span><input id="stop-at" class="details-input" type="datetime-local" step="60" placeholder="Ingen grænse" aria-label="Stop tidspunkt (blank = ingen grænse)"></label>
         <div class="button-row">
           <button id="run-toggle" class="button button-primary">Start Nightshift</button>
           <button id="new-run" class="button button-secondary">Nulstil</button>
