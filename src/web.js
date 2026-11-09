@@ -367,7 +367,7 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
        }
        if(task.session){
         const sessions=await oc.sessions(task.directory);
-        if(!sessions.some(session=>session.id===task.session))task.session=null;
+        if(!sessions.some(session=>session.id===task.session))throw requestError(400,'Selected OpenCode session does not belong to this project');
        }
        nextTasks=[...config.tasks,task];affectedId=task.id;
       }else{
@@ -388,8 +388,10 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
          if(!models.some(model=>model.id===task.model.id&&model.providerID===task.model.providerID))throw requestError(400,'Selected model is not available');
         }
         if(task.session){
-         const sessions=await oc.sessions(task.directory);
-         if(!sessions.some(session=>session.id===task.session))task.session=null;
+         if(task.session!==current.session||task.directory!==current.directory){
+          const sessions=await oc.sessions(task.directory);
+          if(!sessions.some(session=>session.id===task.session))throw requestError(400,'Selected OpenCode session does not belong to this project');
+         }
         }
         nextTasks=config.tasks.map(item=>item.id===id?task:item);
        }

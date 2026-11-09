@@ -569,6 +569,27 @@ test('maxRunMinutes persists and is exposed in the dashboard config',async t=>{
  assert.equal((await post(h.origin,'/api/settings',{maxRunMinutes:-1})).status,400);
 });
 
+test('re-saving a task with an unchanged session does not re-validate against the project list',async t=>{
+ const h=await setup(t);
+ // Simulate the session disappearing from the project list (e.g. a transient API quirk)
+ h.sessionStore.set(h.project,[{id:'dev-2',title:'Second developer session'}]); // dev removed
+ const update=await fetch(h.origin+'/api/tasks/one',{
+  method:'PUT',headers:{origin:h.origin,'content-type':'application/json'},
+  body:JSON.stringify({id:'one',title:'Fix project',directory:h.project,goal:'Fix project',session:'dev',priority:100})
+});
+ assert.equal(update.status,200,await update.clone().text());
+ assert.equal(h.config.tasks[0].session,'dev');
+ // A changed session that is not in the project list is still rejected
+ const changed=await fetch(h.origin+'/api/tasks/one',{
+  method:'PUT',headers:{origin:h.origin,'content-type':'application/json'},
+  body:JSON.stringify({id:'one',title:'Fix project',directory:h.project,goal:'Fix project',session:'missing-session',priority:100})
+});
+ assert.equal(changed.status,400);
+ // New tasks with a session not in the project list are rejected
+ const create=await post(h.origin,'/api/tasks',{id:'new-task',title:'New',directory:h.project,goal:'Goal',session:'missing-session'});
+ assert.equal(create.status,400);
+});
+
 test('a live start recreates a missing supervisor session before launching the run',async t=>{
  let child;
  const h=await setup(t,{spawnRun:()=>{
