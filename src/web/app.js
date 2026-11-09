@@ -492,16 +492,15 @@ function renderDefaultModel(data){
  select.disabled=Boolean(!data.openCode.connected||!defaultModels);
 }
 
-function toInputDatetime(value){
- if(!value)return'';
- const d=new Date(value);
- if(!Number.isFinite(d.getTime()))return String(value);
- const pad=n=>String(n).padStart(2,'0');
- return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
 function renderStopAt(data){
- if(byId('stop-at').dataset.saving)return;
- byId('stop-at').value=toInputDatetime(data.config.stopAt??null);
+ const field=byId('stop-at');
+ // Never touch the field while it is focused or a save is in flight; otherwise sync it to the
+ // saved value so the current limit is displayed (the 3 s poll keeps it honest).
+ if(field.dataset.saving||document.activeElement===field)return;
+ field.value=String(data.config.stopAt??'');
+ // The stored value was already server-validated (parseStopAt), so anything re-synced into the
+ // field is valid: clear any stale "invalid" state left over from the user's last (possibly bad) edit.
+ field.classList.remove('invalid');field.setAttribute('aria-invalid','false');
 }
 function render(data){
  currentData=data;
@@ -644,13 +643,20 @@ byId('default-model').addEventListener('change',async event=>{
  }catch(error){showNotice(error.message,true);}
  finally{savingDefaultModel=false;await refresh();}
 });
+const STOP_AT_RE=/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?)?$/;
+const STOP_AT_HINT='Stop skal være en dato eller dato+tid, f.eks. 2026-11-10 eller 2026-11-10T01:30 (blank = ingen grænse).';
+function stopAtValid(v){const s=String(v??'').trim();return s===''||(STOP_AT_RE.test(s)&&Number.isFinite(Date.parse(s)));}
+function markStopAt(field){const valid=stopAtValid(field.value);field.classList.toggle('invalid',!valid);field.setAttribute('aria-invalid',String(!valid));return valid;}
+byId('stop-at').addEventListener('input',event=>markStopAt(event.target));
 byId('stop-at').addEventListener('change',async event=>{
  const field=event.target;
- const value=field.value===''?null:field.value;
+ const value=field.value.trim()===''?null:field.value.trim();
+ if(value!==null&&!stopAtValid(value)){field.classList.add('invalid');field.setAttribute('aria-invalid','true');showNotice(STOP_AT_HINT,true);return;}
  field.dataset.saving='1';
  field.disabled=true;
  try{
   await post('/api/settings',{stopAt:value});
+  field.classList.remove('invalid');field.setAttribute('aria-invalid','false');
   showNotice(value===null?'Stop-tidspunkt nulstillet.':'Stop-tidspunkt gemt.');
  }catch(error){showNotice(error.message,true);}
  finally{delete field.dataset.saving;field.disabled=false;await refresh();}

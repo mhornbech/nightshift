@@ -571,6 +571,40 @@ test('stopAt datetime persists, is exposed in the dashboard config, and coexists
  assert.equal(reset.status,200);
  assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).stopAt,null);
 });
+test('stopAt format is validated: valid datetimes accepted, malformed rejected',async t=>{
+ const h=await setup(t);
+ const accepted=['2026-11-10','2026-11-10T23:30','2026-11-10 23:30','2026-11-10T23:30:45.123Z'];
+ for(const value of accepted){
+  const response=await post(h.origin,'/api/settings',{stopAt:value});
+  assert.equal(response.status,200,`expected to accept ${value}: ${await response.clone().text()}`);
+  assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).stopAt,value);
+ }
+ const rejected=['0130','2026','01:30','11/10/2026','2026-13-45','hello'];
+ const baseline=JSON.parse(await fs.readFile(h.configPath,'utf8')).stopAt;
+ for(const value of rejected){
+  const response=await post(h.origin,'/api/settings',{stopAt:value});
+  assert.equal(response.status,400,`expected to reject ${value}`);
+  assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).stopAt,baseline,'a rejected value must leave the saved limit untouched');
+ }
+ const reset=await post(h.origin,'/api/settings',{stopAt:null});
+ assert.equal(reset.status,200);
+});
+test('a manually edited config limit is shown in the dashboard and survives unrelated saves',async t=>{
+ const h=await setup(t);
+ const when='2026-11-10T01:30';
+ const cfg=JSON.parse(await fs.readFile(h.configPath,'utf8'));
+ cfg.stopAt=when;
+ await fs.writeFile(h.configPath,JSON.stringify(cfg,null,2));
+ const dashboard=await (await fetch(h.origin+'/api/dashboard')).json();
+ assert.equal(dashboard.config.stopAt,when,'dashboard must reflect manual config edits');
+ const noOp=await post(h.origin,'/api/settings',{});
+ assert.equal(noOp.status,200,await noOp.clone().text());
+ assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).stopAt,when,'an unrelated save must not clobber a manual limit');
+ const model=await post(h.origin,'/api/settings',{defaultModel:null});
+ assert.equal(model.status,200,await model.clone().text());
+ assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).stopAt,when,'a model save must not clobber a manual limit');
+});
+
 
 test('re-saving a task with an unchanged session does not re-validate against the project list',async t=>{
  const h=await setup(t);

@@ -5,6 +5,17 @@ import {spawnSync} from 'node:child_process';
 import {acquireLock} from './safety.js';
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
+export const STOP_AT_RE=/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?)?$/;
+// A stop deadline is a date or a date+time (local, or with an explicit timezone). Blank/null
+// means "no limit". Anything else is rejected, so a stray "0130" or year-only value can't
+// silently become a nonsense timestamp the way Date.parse alone would allow.
+export function parseStopAt(value){
+ if(value==null)return null;
+ const s=String(value).trim();
+ if(s==='')return null;
+ if(!STOP_AT_RE.test(s)||!Number.isFinite(Date.parse(s)))throw Error('Stop skal være en dato eller dato+tid, f.eks. 2026-11-10 eller 2026-11-10T01:30 (blank = ingen grænse)');
+ return s;
+}
 export function workspaceRootForConfig(configPath){
   const directory=path.dirname(configPath);
   return path.basename(directory)==='.nightshift'?path.dirname(directory):directory;
@@ -24,8 +35,7 @@ export function validateConfig(c) {
   if (!c.supervisor?.session || !c.supervisor?.directory) throw Error('supervisor.session and supervisor.directory required');
   if (!c.server?.url || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(c.server.url)) throw Error('server.url must be localhost');
   if(c.defaultModel!=null&&(!c.defaultModel.id||typeof c.defaultModel.id!=='string'||!c.defaultModel.providerID||typeof c.defaultModel.providerID!=='string'))throw Error('invalid default model');
-  if(c.stopAt!=null&&c.stopAt!==''&&typeof c.stopAt!=='string')throw Error('stopAt must be a datetime string or unset');
-  if(typeof c.stopAt==='string'&&c.stopAt!==''&&!Number.isFinite(Date.parse(c.stopAt)))throw Error('stopAt must be a valid datetime');
+  c.stopAt=parseStopAt(c.stopAt);
   const ids = new Set();
   for (const t of c.tasks) {
     if (!t.id || ids.has(t.id) || !t.directory || !t.goal || (t.session!=null&&typeof t.session!=='string')) throw Error('invalid/duplicate task: '+t.id);

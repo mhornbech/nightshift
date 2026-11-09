@@ -5,7 +5,7 @@ import {createServer} from 'node:http';
 import {randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {OpenCode,event,loadState,saveState,startNewRun,validateConfig,workspaceRootForConfig} from './core.js';
+import {OpenCode,event,loadState,saveState,startNewRun,resolveConfigPaths,parseStopAt,validateConfig,workspaceRootForConfig} from './core.js';
 import {ensureSupervisorSession} from './bootstrap.js';
 import {acquireLock} from './safety.js';
 
@@ -23,6 +23,14 @@ async function queueTaskEdit(paths,taskId,action='edit'){
  await fs.writeFile(temporary,JSON.stringify({taskId,action}),{mode:0o600});
  await fs.rename(temporary,command);
  return command;
+}
+
+// The config file is user-editable outside the dashboard, so every request reads it fresh from
+// disk instead of reusing a startup snapshot: manual edits (limits, tasks) appear immediately
+// and are never silently clobbered by unrelated saves.
+async function loadCurrentConfig(configPath){
+ const data=JSON.parse(await fs.readFile(configPath,'utf8'));
+ return validateConfig(resolveConfigPaths(data,workspaceRootForConfig(configPath)));
 }
 
 async function listProjects(root,config){
@@ -246,6 +254,8 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
    if(url.pathname.startsWith('/api/')){
     const saved=JSON.parse(await fs.readFile(configPath,'utf8'));
     config.supervisor.session=saved.supervisor.session;
+     config.stopAt=saved.stopAt??null;
+     config.defaultModel=saved.defaultModel??null;
     for(const task of config.tasks){
      const persisted=saved.tasks.find(item=>item.id===task.id);
      if(persisted)task.session=persisted.session;
@@ -261,18 +271,19 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
    }
    if(req.method==='GET'&&url.pathname==='/api/dashboard'){
     const workspaceRoot=workspaceRootForConfig(configPath);
+     const fresh=await loadCurrentConfig(configPath);
     const [state,openCode,projects]=await Promise.all([
      loadState(paths.state),
      openCodeServer?openCodeServer.status():{connected:false,managed:false,source:'not started'},
-     listProjects(workspaceRoot,config)
+     listProjects(workspaceRoot,fresh)
     ]);
     respond(200,{
      workspaceRoot,
      config:{
-     stopAt:config.stopAt??null,
-      defaultModel:config.defaultModel??null,
-      tasks:config.tasks.map(({id,title,goal,directory,session,model,priority,minMinutes,maxMinutes})=>({id,title:title??id,goal,directory,projectPath:path.relative(workspaceRoot,directory)||'.',session,model:model??null,priority:priority??100,minMinutes:minMinutes??null,maxMinutes:maxMinutes??null})),
-      supervisor:{session:config.supervisor.session,directory:config.supervisor.directory}
+     stopAt:fresh.stopAt??null,
+      defaultModel:fresh.defaultModel??null,
+      tasks:fresh.tasks.map(({id,title,goal,directory,session,model,priority,minMinutes,maxMinutes})=>({id,title:title??id,goal,directory,projectPath:path.relative(workspaceRoot,directory)||'.',session,model:model??null,priority:priority??100,minMinutes:minMinutes??null,maxMinutes:maxMinutes??null})),
+      supervisor:{session:fresh.supervisor.session,directory:fresh.supervisor.directory}
      },
      projects:projects.map(project=>({...project,relativePath:path.relative(workspaceRoot,project.directory)||'.'})),
      state,
@@ -283,7 +294,8 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
    if(req.method==='GET'&&['/api/sessions','/api/models'].includes(url.pathname)){
     const directory=url.searchParams.get('directory')??(url.pathname==='/api/models'?workspaceRootForConfig(configPath):null);
     const workspaceRoot=workspaceRootForConfig(configPath);
-    const projects=await listProjects(workspaceRoot,config);
+       const fresh=await loadCurrentConfig(configPath);
+       const projects=await listProjects(workspaceRoot,fresh);
     if(!(url.pathname==='/api/models'&&directory===workspaceRoot)&&!projects.some(project=>project.directory===directory))throw requestError(400,'Choose an approved project directory');
     if(!openCodeServer||!(await openCodeServer.status()).connected)throw requestError(503,'OpenCode server is not available');
     if(url.pathname==='/api/models'){
@@ -308,7 +320,8 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
      try{
        // Each control (model, stop-at) only sends its own field; a missing field keeps its current value.
        if(runtime.starting||runtime.stopping)throw requestError(409,'Nightshift is starting or stopping');
-       const next={...config};
+       const fresh=await loadCurrentConfig(configPath);
+       const next={...fresh};
        if('defaultModel' in body){
         const model=body.defaultModel??null;
         if(model!==null){
@@ -319,8 +332,8 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
         next.defaultModel=model;
        }
        if('stopAt' in body){
-        let stopAt=body.stopAt??null;
-        if(stopAt!==null){stopAt=String(stopAt).trim(); if(stopAt==='')stopAt=null; else if(!Number.isFinite(Date.parse(stopAt)))throw requestError(400,'Stop deadline is not a valid date and time');}
+        let stopAt;
+        try{stopAt=parseStopAt(body.stopAt);}catch(error){throw requestError(400,error.message);}
         next.stopAt=stopAt;
        }
        config.defaultModel=next.defaultModel;config.stopAt=next.stopAt;
@@ -334,7 +347,7 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
     const taskItem=url.pathname.startsWith('/api/tasks/')&&!restartMatch;
     if(restartMatch&&req.method==='POST'){
      const id=decodeURIComponent(restartMatch[1]);
-     const task=config.tasks.find(item=>item.id===id);
+      const task=(await loadCurrentConfig(configPath)).tasks.find(item=>item.id===id);
      if(!task)throw requestError(404,'Task not found');
      const liveRestart=runtime.running&&!runtime.starting&&!runtime.stopping;
      if(runtime.starting||runtime.stopping)throw requestError(409,'Nightshift is starting or stopping');
@@ -363,12 +376,13 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
      try{
       if(runtime.starting||runtime.stopping||(runtime.running&&!liveEdit)||(!runtime.running&&liveEdit))throw requestError(409,'Nightshift state changed while saving the task');
       const workspaceRoot=workspaceRootForConfig(configPath);
-      const projects=await listProjects(workspaceRoot,config);
+      const fresh=await loadCurrentConfig(configPath);
+      const projects=await listProjects(workspaceRoot,fresh);
       let nextTasks;
       let affectedId;
       if(taskCollection){
-       const nextPriority=Math.max(0,...config.tasks.map(task=>task.priority??100))+1;
-       const task=validateTaskInput({...body,priority:body.priority??nextPriority},config.tasks,projects);
+       const nextPriority=Math.max(0,...fresh.tasks.map(task=>task.priority??100))+1;
+       const task=validateTaskInput({...body,priority:body.priority??nextPriority},fresh.tasks,projects);
        if(task.model){
         const models=await oc.models(task.directory);
         if(!models.some(model=>model.id===task.model.id&&model.providerID===task.model.providerID))throw requestError(400,'Selected model is not available');
@@ -377,19 +391,19 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
         const sessions=await oc.sessions(task.directory);
         if(!sessions.some(session=>session.id===task.session))throw requestError(400,'Selected OpenCode session does not belong to this project');
        }
-       nextTasks=[...config.tasks,task];affectedId=task.id;
+       nextTasks=[...fresh.tasks,task];affectedId=task.id;
       }else{
        const id=decodeURIComponent(url.pathname.slice('/api/tasks/'.length));
-       const current=config.tasks.find(task=>task.id===id);
+       const current=fresh.tasks.find(task=>task.id===id);
        if(!current)throw requestError(404,'Task not found');
        affectedId=id;
        if(req.method==='DELETE'){
         const state=await loadState(paths.state);
         if(liveEdit&&['running','waiting_for_session'].includes(state.tasks?.[id]?.status))throw requestError(409,'Stop Nightshift before deleting the active task');
-        nextTasks=config.tasks.filter(task=>task.id!==id);
+        nextTasks=fresh.tasks.filter(task=>task.id!==id);
        }
        else{
-        const task=validateTaskInput({...body,priority:body.priority??current.priority,originalId:id},config.tasks,projects);
+        const task=validateTaskInput({...body,priority:body.priority??current.priority,originalId:id},fresh.tasks,projects);
         if(task.id!==id)throw requestError(400,'Task ID cannot be changed');
         if(task.model){
          const models=await oc.models(task.directory);
@@ -401,23 +415,23 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
           if(!sessions.some(session=>session.id===task.session))throw requestError(400,'Selected OpenCode session does not belong to this project');
          }
         }
-        nextTasks=config.tasks.map(item=>item.id===id?task:item);
+        nextTasks=fresh.tasks.map(item=>item.id===id?task:item);
        }
       }
-      const nextConfig=validateConfig({...config,tasks:nextTasks});
+      const nextConfig=validateConfig({...fresh,tasks:nextTasks});
       if(liveEdit&&(!runChild||!runtime.running||runtime.stopping))throw requestError(409,'Nightshift stopped before the task edit could be applied');
       await persistConfig(configPath,nextConfig);
       config.tasks=nextTasks;
       if(liveEdit){
        await queueTaskEdit(paths,affectedId,req.method==='PUT'?'edit':'sync');
        if(!runChild.kill('SIGUSR1'))throw requestError(500,'Task was saved but Nightshift could not be notified to apply it');
-       respond(200,{tasks:config.tasks,restarting:false});return;
+       respond(200,{tasks:fresh.tasks,restarting:false});return;
       }
       const state=await loadState(paths.state);
       if(req.method==='DELETE')delete state.tasks[affectedId];
       else if(req.method==='POST'&&state.runId)state.tasks[affectedId]={status:'pending',iterations:0,elapsedMs:0,recoveries:0};
       if(state.runId){event(state,req.method==='DELETE'?'task_deleted':'task_saved',{task:affectedId});await saveState(paths.state,state);}
-      respond(req.method==='POST'?201:200,{tasks:config.tasks,state});return;
+      respond(req.method==='POST'?201:200,{tasks:fresh.tasks,state});return;
      }finally{if(unlock)await unlock();}
     }
     if(url.pathname==='/api/tasks/reorder'&&req.method==='POST'){
@@ -425,15 +439,16 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
      const unlock=runtime.running?async()=>{}:await acquireLock(paths.state+'.lock');
      try{
       if(runtime.starting||runtime.stopping)throw requestError(409,'Nightshift is starting or stopping');
-      if(!Array.isArray(body.order)||body.order.length!==config.tasks.length||new Set(body.order).size!==config.tasks.length||body.order.some(id=>typeof id!=='string'))throw requestError(400,'Order must contain each task ID exactly once');
-      const byId=new Map(config.tasks.map(task=>[task.id,task]));
+       const fresh=await loadCurrentConfig(configPath);
+      if(!Array.isArray(body.order)||body.order.length!==fresh.tasks.length||new Set(body.order).size!==fresh.tasks.length||body.order.some(id=>typeof id!=='string'))throw requestError(400,'Order must contain each task ID exactly once');
+      const byId=new Map(fresh.tasks.map(task=>[task.id,task]));
       if(body.order.some(id=>!byId.has(id)))throw requestError(400,'Order must contain each task ID exactly once');
       const tasks=body.order.map((id,index)=>({...byId.get(id),priority:index+1}));
-      const nextConfig=validateConfig({...config,tasks});
+      const nextConfig=validateConfig({...fresh,tasks});
       await persistConfig(configPath,nextConfig);
       config.tasks=tasks;
       if(runtime.running){await queueTaskEdit(paths,null,'sync');runChild?.kill('SIGUSR1');}
-      respond(200,{tasks:config.tasks});return;
+      respond(200,{tasks:fresh.tasks});return;
      }finally{await unlock();}
     }
     if(url.pathname==='/api/stop'){
@@ -446,7 +461,7 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
     }
     if(url.pathname==='/api/new-run'){
      if(runtime.running||runtime.starting)throw requestError(409,'Stop the active run before starting a new one');
-     const state=await startNewRun(paths.state,config);
+      const state=await startNewRun(paths.state,await loadCurrentConfig(configPath));
      const unlock=await acquireLock(paths.report+'.lock');
      try{await fs.rm(paths.report,{force:true});}
      finally{await unlock();}
@@ -463,10 +478,13 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
        const unlock=await acquireLock(paths.state+'.lock');
        try{
         const state=await loadState(paths.state);
-        const pending=config.tasks.filter(task=>!['accepted','blocked','budget_exhausted','needs_human_review'].includes(state.tasks?.[task.id]?.status));
+        const fresh=await loadCurrentConfig(configPath);
+        const pending=fresh.tasks.filter(task=>!['accepted','blocked','budget_exhausted','needs_human_review'].includes(state.tasks?.[task.id]?.status));
         if(!pending.length)throw requestError(409,'There are no pending tasks to run');
-        await ensureSupervisorSession({config,configPath,workspaceRoot:workspaceRootForConfig(configPath),oc});
-        await assignMissingSessions(config,configPath,oc,state);
+        await ensureSupervisorSession({config:fresh,configPath,workspaceRoot:workspaceRootForConfig(configPath),oc});
+        config.supervisor={...config.supervisor,session:fresh.supervisor.session};
+        config.tasks=fresh.tasks;
+        await assignMissingSessions(fresh,configPath,oc,state);
        }finally{await unlock();}
       }
       runtime.running=true;runtime.stopping=false;runtime.mode=body.mode;runtime.startedAt=new Date().toISOString();runtime.finishedAt=null;runtime.exitCode=null;runtime.output='';

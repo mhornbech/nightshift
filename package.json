@@ -1,1 +1,1 @@
-{"name":"nightshift-opencode","version":"0.2.6","private":true,"type":"module","bin":{"nightshift":"src/cli.js"},"files":["src/","README.md"],"engines":{"node":">=20"},"scripts":{"test":"node --test","start":"node src/cli.js","release":"npm test && node scripts/release.js"}}
+{"name":"nightshift-opencode","version":"0.2.12","private":true,"type":"module","bin":{"nightshift":"src/cli.js"},"files":["src/","README.md"],"engines":{"node":">=20"},"scripts":{"test":"node --test","start":"node src/cli.js","release":"npm test && node scripts/release.js"}}

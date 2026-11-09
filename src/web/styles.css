@@ -81,6 +81,8 @@ select.details-input {
 }
 .details-input:focus { outline:1px solid #748c4c; border-color:#748c4c; }
 .details-input:disabled { opacity:.55; }
+.details-input.invalid { border-color:#a15a54; color:var(--red); }
+.details-input.invalid:focus { outline:1px solid #a15a54; border-color:#a15a54; }
 textarea.details-input { resize:vertical; line-height:1.45; }
 .details-limits { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
 .details-meta { display:grid; gap:0; margin:0; border-top:1px solid var(--line); }
