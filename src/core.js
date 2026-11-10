@@ -52,8 +52,31 @@ export function validateConfig(c) {
   if (c.tasks.some(t=>!path.isAbsolute(t.directory)) || !path.isAbsolute(c.supervisor.directory)) throw Error('directories must be absolute');
   return c;
 }
+// Extract the first balanced JSON object from supervisor output. Models routinely
+// wrap a valid decision in a code fence and/or trail it with prose; requiring the
+// whole capture to be valid JSON made such a turn throw and end the run. We prefer a
+// fenced block when present, then scan from the first `{` to its matching `}` (honoring
+// string literals and escapes) and ignore anything after it.
+export function extractJsonObject(s) {
+  const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/)?.[1];
+  const src = fenced ?? s;
+  const start = src.indexOf('{');
+  if (start < 0) throw Error('No JSON object found in supervisor output');
+  let depth = 0, inStr = false, esc = false;
+  for (let i = start; i < src.length; i++) {
+    const ch = src[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+    } else if (ch === '"') inStr = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return src.slice(start, i + 1);
+  }
+  throw Error('Unterminated JSON object in supervisor output');
+}
 export function parseDecision(s) {
-  const candidate = s.match(/```(?:json)?\s*([\s\S]*?)```/)?.[1] ?? s.slice(s.indexOf('{'),s.lastIndexOf('}')+1);
+  const candidate = extractJsonObject(s);
   const x = JSON.parse(candidate);
   if (!['ACCEPT','REVISE','BLOCKED'].includes(x.action) || typeof x.reason !== 'string' || !x.reason.trim()) throw Error('Invalid supervisor decision');
   if (x.action === 'REVISE' && (typeof x.instruction !== 'string' || !x.instruction.trim())) throw Error('REVISE requires instruction');

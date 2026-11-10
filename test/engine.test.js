@@ -120,6 +120,16 @@ test('supervisor structured decisions',()=>{
  assert.equal(parseSupervisor('{"action":"READ_FILE","path":"src/a.js"}').action,'READ_FILE');
  assert.throws(()=>parseSupervisor('{"action":"DELETE_FILE","path":"src/a.js"}'));
 });
+test('supervisor decision survives prose trailing the JSON object',()=>{
+ // Regression: a valid object followed by explanation used to throw
+ // "Unexpected non-whitespace character after JSON" and end the run.
+ assert.equal(parseSupervisor('```json\n{"action":"GIT_DIFF"}\n\nJeg laeser diffen foerst.\n```').action,'GIT_DIFF');
+ assert.equal(parseSupervisor('{"action":"READ_FILE","path":"solve.py"}\n\nHerefter vurderer jeg beviset.').action,'READ_FILE');
+ const d=parseSupervisor('Beslutning:\n```json\n{"action":"ACCEPT","reason":"bevis ok"}\n```\nFerdig.');
+ assert.equal(d.action,'ACCEPT');assert.equal(d.reason,'bevis ok');
+ // A brace inside a string value must not end the object early.
+ assert.equal(parseSupervisor('{"action":"REVISE","reason":"mangler } i output","instruction":"ret det"}\n\nslut').action,'REVISE');
+});
 test('global active session detection',()=>assert.deepEqual(activeSessions([{a:{type:'busy'},b:{type:'idle'}},{c:{type:'retry'}}]),['a','c']));
 test('extract only newly generated assistant output',()=>assert.equal(extractAssistant([{info:{id:'a',role:'assistant'},parts:[{type:'text',text:'old'}]},{info:{id:'b',role:'assistant'},parts:[{type:'text',text:'new'}]}],new Set(['a'])),'new'));
 test('extract OpenCode v2 assistant content and message IDs',()=>assert.equal(extractAssistant([{id:'a',type:'assistant',content:[{type:'text',text:'old'}]},{id:'b',type:'assistant',content:[{type:'text',text:'new'}]}],new Set(['a'])),'new'));

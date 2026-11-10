@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import {projectInstructions} from './instructions.js';
 import {safeRead,safeList,validateReadRequest,evidence,acquireLock} from './safety.js';
-import {OpenCode,parseDecision,loadState,saveState,newRunState,event,sleep,report as buildReport} from './core.js';
+import {OpenCode,parseDecision,extractJsonObject,loadState,saveState,newRunState,event,sleep,report as buildReport} from './core.js';
 
 export function normalizeStatus(status,id){const x=status?.[id];return x?.type??x?.status??'idle';}
 export function activeSessions(statuses){return statuses.flatMap(s=>Object.entries(s??{}).filter(([,v])=>['busy','retry'].includes(v?.type??v?.status)).map(([id])=>id));}
@@ -12,7 +12,7 @@ export function extractAssistant(messages,known){
   return added.flatMap(m=>(m.parts??m.content??[]).filter(p=>p.type==='text').map(p=>p.text)).join('\n').trim();
 }
 export function parseSupervisor(text){
-  const candidate=text.match(/```(?:json)?\s*([\s\S]*?)```/)?.[1]??text.slice(text.indexOf('{'),text.lastIndexOf('}')+1);
+  const candidate=extractJsonObject(text);
   const x=JSON.parse(candidate);
   if(['READ_FILE','LIST_DIR','GIT_DIFF','SESSION_HISTORY'].includes(x.action))return validateReadRequest(x);
   return parseDecision(candidate);
