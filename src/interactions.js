@@ -117,7 +117,7 @@ export async function handleInteractions(ns,entry,deadline){
     // OpenCode's Form.ask cancels its form when interrupted. Capture it first,
     // then resume the same native session with the supervisor's answer below.
     ns.activeEntry=entry;
-    await ns.oc.abort(entry.session,entry.directory);
+    await ns.interruptSession(entry);
     const idleUntil=Math.min(deadline,ns.clock()+(ns.config.watchdog?.questionIdleMs??30000));
     while((await ns.serverActivity()).length){
      ns.interactionBudget(idleUntil);
@@ -138,7 +138,7 @@ export async function handleInteractions(ns,entry,deadline){
    if(latest.formRequests?.some(item=>item.id===form.id)){
     await ns.oc.replyForm(entry.session,entry.directory,form.id,decision.answer);
    }else if(interrupted){
-    await ns.oc.prompt(entry.session,entry.directory,`[Nightshift supervisor answer] Your question was interrupted to allow sequential supervisor review. Continue the same approved task using this decision.\n${JSON.stringify({question:form,answer:decision.answer,reason:decision.reason})}`);
+    await ns.submitPrompt(entry,`[Nightshift supervisor answer] Your question was interrupted to allow sequential supervisor review. Continue the same approved task using this decision.\n${JSON.stringify({question:form,answer:decision.answer,reason:decision.reason})}`);
    }else{
     record.status='settled_externally';
     await audit(ns,'question_settled_externally',entry,{requestId:form.id,message:'Question was resolved elsewhere; supervisor answer was not submitted.'});

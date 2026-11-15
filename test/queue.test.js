@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import {progressSignature} from '../src/engine.js';
+import {Nightshift,progressSignature} from '../src/engine.js';
 import {runtimeFixture} from '../fixtures/opencode-runtime.js';
 
 const developerPrompts=h=>h.calls.filter(call=>call.type==='prompt'&&call.id!=='sup').map(call=>call.id);
@@ -69,4 +69,134 @@ test('old transcript changes do not mask a stalled current request',()=>{
  assert.equal(progressSignature([old,current],known),before);
  current.content[0].text+=' current progress';
  assert.notEqual(progressSignature([old,current],known),before);
+});
+
+test('a stalled developer is interrupted and the rest of the queue completes',async t=>{
+ const h=await runtimeFixture(t,{watchdog:{busyNoProgressMs:1500,interruptGraceMs:1500},onPrompt:async({id,active,reply})=>{
+  if(id!=='a')return false;
+  active.a={type:'busy'};reply('a','Partial work');return true;
+ }});
+ const original=structuredClone(h.config.tasks);
+ await h.ns.run();
+ assert.deepEqual(developerPrompts(h),['a','b','c']);
+ assert.deepEqual(h.calls.filter(call=>call.type==='abort').map(call=>call.id),['a']);
+ assert.equal(h.ns.state.tasks.a.status,'needs_human_review');
+ assert.equal(h.ns.state.tasks.c.status,'accepted');
+ assert.deepEqual(h.config.tasks,original);
+ assert.equal(h.ns.submittedCalls.size,0);
+});
+
+test('a stalled supervisor is interrupted before the next developer is dispatched',async t=>{
+ let supervisorCalls=0;
+ const h=await runtimeFixture(t,{watchdog:{busyNoProgressMs:1500,interruptGraceMs:1500},onPrompt:async({id,active,reply})=>{
+  if(id!=='sup'||++supervisorCalls!==1)return false;
+  active.sup={type:'busy'};reply('sup','Reviewing');return true;
+ }});
+ await h.ns.run();
+ assert.deepEqual(developerPrompts(h),['a','b','c']);
+ assert.deepEqual(h.calls.filter(call=>call.type==='abort').map(call=>call.id),['sup']);
+ assert.equal(h.ns.state.tasks.a.iterations,1);
+ assert.equal(h.ns.state.tasks.a.status,'needs_human_review');
+ assert.equal(h.ns.state.tasks.b.status,'accepted');
+});
+
+test('an unconfirmed interruption blocks the run without another prompt or handover',async t=>{
+ const h=await runtimeFixture(t,{watchdog:{busyNoProgressMs:1500,interruptGraceMs:1500},onAbort:async()=>{},onPrompt:async({id,active,reply})=>{
+  if(id!=='a')return false;
+  active.a={type:'busy'};reply('a','Partial work');return true;
+ }});
+ await assert.rejects(h.ns.run({handover:true}),/remains active after interruption/);
+ assert.deepEqual(developerPrompts(h),['a']);
+ assert.deepEqual(h.calls.filter(call=>call.type==='abort').map(call=>call.id),['a']);
+ assert.ok(h.ns.state.blocked.sessions.includes('a'));
+ assert.equal(h.ns.state.tasks.a.status,'needs_human_review');
+ assert.equal(h.calls.filter(call=>call.type==='prompt'&&call.id==='sup').length,0);
+});
+
+test('a lost prompt acknowledgement is never resubmitted and its generation is reconciled',async t=>{
+ const h=await runtimeFixture(t,{onPrompt:async({id,active})=>{
+  if(id!=='a')return false;
+  active.a={type:'busy'};throw Error('Lost prompt acknowledgement');
+ }});
+ await h.ns.run();
+ assert.deepEqual(developerPrompts(h),['a','b','c']);
+ assert.deepEqual(h.calls.filter(call=>call.type==='abort').map(call=>call.id),['a']);
+ assert.equal(h.ns.state.tasks.a.status,'needs_human_review');
+ assert.match(h.ns.state.tasks.a.lastReason,/Lost prompt acknowledgement/);
+ assert.equal(h.ns.state.tasks.c.status,'accepted');
+});
+
+test('lost interrupt acknowledgement is reconciled without sending the interrupt twice',async t=>{
+ const h=await runtimeFixture(t,{watchdog:{busyNoProgressMs:1500},onAbort:async({id,active})=>{delete active[id];throw Error('Interrupt response lost');},onPrompt:async({id,active,reply})=>{
+  if(id!=='a')return false;
+  active.a={type:'busy'};reply('a','Partial work');return true;
+ }});
+ await h.ns.run();
+ assert.deepEqual(h.calls.filter(call=>call.type==='abort').map(call=>call.id),['a']);
+ assert.equal(h.ns.state.tasks.c.status,'accepted');
+ assert.ok(h.ns.state.events.some(event=>event.type==='session_interrupt_uncertain'));
+});
+
+test('work still active after its budget settling window is stopped before the next task',async t=>{
+ const h=await runtimeFixture(t,{watchdog:{settleAfterDeadlineMs:0},onPrompt:async({id,active,reply})=>{
+  if(id!=='a')return false;
+  active.a={type:'busy'};reply('a','Partial work');return true;
+ }});
+ h.config.tasks[0].maxMinutes=0.02;
+ await h.ns.run();
+ assert.deepEqual(developerPrompts(h),['a','b','c']);
+ assert.deepEqual(h.calls.filter(call=>call.type==='abort').map(call=>call.id),['a']);
+ assert.equal(h.ns.state.tasks.a.status,'budget_exhausted');
+ assert.ok(h.ns.state.tasks.a.elapsedMs>=1200);
+ assert.equal(h.ns.state.tasks.c.status,'accepted');
+});
+
+
+test('failure cleanup interrupts only submissions owned by the current runtime',async t=>{
+ const h=await runtimeFixture(t,{onPrompt:async({id,active})=>{active[id]={type:'busy'};return true;}});
+ h.ns.state={tasks:{},events:[]};
+ await h.ns.submitPrompt(h.config.tasks[0],'Approved work');
+ h.active.external={type:'busy'};
+ await h.ns.reconcileSubmittedCalls();
+ assert.deepEqual(h.calls.filter(call=>call.type==='abort').map(call=>call.id),['a']);
+ assert.deepEqual(Object.keys(h.active),['external']);
+});
+
+test('unavailable status after a lost prompt acknowledgement blocks further dispatch',async t=>{
+ const h=await runtimeFixture(t,{onPrompt:async({id})=>{
+  if(id!=='a')return false;
+  h.api.status=async()=>{throw Error('Status server unavailable');};
+  throw Error('Prompt response lost');
+ }});
+ await assert.rejects(h.ns.run(),/Cannot reconcile submitted OpenCode work/);
+ assert.deepEqual(developerPrompts(h),['a']);
+ assert.deepEqual(h.ns.state.blocked.sessions,['a']);
+ assert.equal(h.calls.filter(call=>call.type==='abort').length,0);
+});
+
+test('a blocked run can continue its untouched queue after external interruption is confirmed',async t=>{
+ const h=await runtimeFixture(t,{watchdog:{busyNoProgressMs:1500,interruptGraceMs:1500},onAbort:async()=>{},onPrompt:async({id,active,reply})=>{
+  if(id!=='a')return false;
+  active.a={type:'busy'};reply('a','Partial work');return true;
+ }});
+ await assert.rejects(h.ns.run(),/remains active/);
+ const used=h.ns.state.tasks.a.elapsedMs;
+ delete h.active.a;
+ const resumed=new Nightshift(h.config,h.ns.paths,h.api,h.ns.clock);
+ await resumed.run();
+ assert.deepEqual(developerPrompts(h),['a','b','c']);
+ assert.equal(resumed.state.blocked,undefined);
+ assert.equal(resumed.state.tasks.a.elapsedMs,used);
+ assert.ok(resumed.state.events.some(event=>event.type==='run_unblocked'));
+ assert.equal(resumed.state.tasks.c.status,'accepted');
+});
+
+test('pending requests on a failed idle task do not block unrelated work',async t=>{
+ let failed=false;
+ const h=await runtimeFixture(t,{onPrompt:async({id})=>{if(id!=='a')return false;failed=true;throw Error('Task failed before settling its form');}});
+ h.api.pendingInteractions=async id=>id==='a'&&failed?{permissions:0,forms:1,permissionRequests:[],formRequests:[{id:'frm_a',sessionID:'a',fields:[]}]}:{permissions:0,forms:0,permissionRequests:[],formRequests:[]};
+ await h.ns.run();
+ assert.deepEqual(developerPrompts(h),['a','b','c']);
+ assert.equal(h.ns.state.tasks.a.status,'needs_human_review');
+ assert.equal(h.ns.state.tasks.c.status,'accepted');
 });

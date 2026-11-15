@@ -36,6 +36,7 @@ export function validateConfig(c) {
   if (!c.server?.url || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(c.server.url)) throw Error('server.url must be localhost');
   if(c.defaultModel!=null&&(!c.defaultModel.id||typeof c.defaultModel.id!=='string'||!c.defaultModel.providerID||typeof c.defaultModel.providerID!=='string'))throw Error('invalid default model');
   c.stopAt=parseStopAt(c.stopAt);
+  if(c.watchdog?.interruptGraceMs!=null&&(!Number.isFinite(c.watchdog.interruptGraceMs)||c.watchdog.interruptGraceMs<0))throw Error('watchdog.interruptGraceMs must be zero or more');
   const ids = new Set();
   for (const t of c.tasks) {
     if (!t.id || ids.has(t.id) || !t.directory || !t.goal || (t.session!=null&&typeof t.session!=='string')) throw Error('invalid/duplicate task: '+t.id);
@@ -146,7 +147,7 @@ export class OpenCode {
   }
   replyPermission(id,dir,requestId){return this.req('POST',`/api/session/${encodeURIComponent(id)}/permission/${encodeURIComponent(requestId)}/reply`,dir,{decision:'once'});}
   replyForm(id,dir,formId,answer){return this.req('POST',`/api/session/${encodeURIComponent(id)}/form/${encodeURIComponent(formId)}/reply`,dir,{answer});}
-  abort(id,dir){return this.req('POST',`/api/session/${encodeURIComponent(id)}/interrupt`,dir);}
+  abort(id,dir){return this.req('POST',`/api/session/${encodeURIComponent(id)}/interrupt?resume=false`,dir);}
   async waitIdle(id,dir,deadline,poll=2500) {
     let observedBusy=false;
     while(Date.now()<deadline){
@@ -193,6 +194,7 @@ export function report(config,state){
   const command=`opencode --session ${quote(config.supervisor.session)} ${quote(config.supervisor.directory)}`;
   const taskTitles=new Map(config.tasks.map(task=>[task.id,task.title??task.id]));
   const lines=['# Nightshift handover',`Generated: ${new Date().toISOString()}`,'',`Supervisor session: \`${config.supervisor.session}\``,`Supervisor directory: \`${config.supervisor.directory}\``,`OpenCode terminal command: ${command}`,''];
+  if(state.blocked)lines.push(`Run blocked: ${state.blocked.message}`,`Unresolved sessions: ${(state.blocked.sessions??[]).join(', ')}`,'');
   for(const t of config.tasks){
     const x=state.tasks[t.id]??{};
     lines.push(`## ${t.title??t.id}`,`- Project: \`${t.directory}\``,`- OpenCode session: \`${t.session??'created when run starts'}\``,`- Status: **${x.status??'pending'}**`,`- Priority: ${t.priority??100}`,`- Min time: ${t.minMinutes??'—'} min`,`- Max time: ${t.maxMinutes??'run limit'} min`,`- Max review iterations: ${t.maxIterations??'no limit'}`,`- Active elapsed: ${Math.round((x.elapsedMs??0)/60000)} min`,`- Description: ${t.goal}`,`- Last review: ${x.lastReason??'—'}`,'');

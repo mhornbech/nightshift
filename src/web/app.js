@@ -380,6 +380,10 @@ function activityDescription(item,taskTitle){
   case 'question_answered':return {title:`Supervisoren besvarede spørgsmålet${task}`,detail:item.message??null};
   case 'question_error':return {title:`Spørgsmålet kunne ikke besvares${task}`,detail:item.message??null};
   case 'question_settled_externally':return {title:`Spørgsmålet blev besvaret andetsteds${task}`,detail:item.message??null};
+  case 'run_blocked':return {title:'Kørslen er blokeret',detail:item.message??null};
+  case 'session_interrupt_requested':return {title:`Afbryder fejlet session${task}`,detail:item.session??null};
+  case 'session_interrupt_uncertain':return {title:`Afbrydelse afventer bekræftelse${task}`,detail:item.message??null};
+  case 'session_interrupted':return {title:`Session er stoppet${task}`,detail:item.session??null};
   case 'error':return {title:`${activityLabels.error}${task}`,detail:item.message??null};
   default:return {title:item.type??'Ukendt hændelse',detail:item.message??null};
  }

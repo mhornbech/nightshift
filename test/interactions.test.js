@@ -48,6 +48,8 @@ test('native client preserves pending details and uses installed v2 reply contra
  await client.replyForm('dev/one','/project','frm/a',{choice:'simple'});
  assert.deepEqual(calls[2],['POST','/api/session/dev%2Fone/permission/per%2Fa/reply','/project',{decision:'once'}]);
  assert.deepEqual(calls[3],['POST','/api/session/dev%2Fone/form/frm%2Fa/reply','/project',{answer:{choice:'simple'}}]);
+ await client.abort('dev/one','/project');
+ assert.deepEqual(calls[4],['POST','/api/session/dev%2Fone/interrupt?resume=false','/project']);
 });
 
 test('developer permissions are granted and logged without a model turn',async t=>{
