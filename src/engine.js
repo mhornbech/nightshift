@@ -1,3 +1,4 @@
+import {handleInteractions} from './interactions.js';
 import {prepareTaskDirectory} from './task-directory.js';
 import fs from 'node:fs/promises';
 import {projectInstructions} from './instructions.js';
@@ -111,12 +112,36 @@ export class Nightshift {
   }
   await this.assertGloballyIdle();
  }
+ interactionBudget(deadline){
+  this.assertTaskNotRestarted();
+  if(this.stopRequested)throw new StopRequested('Stopped by user');
+  if(this.clock()>=Math.min(deadline,this.runStopAt()))throw new BudgetReached('Time budget reached while handling an OpenCode interaction');
+ }
+ async serverActivity(){
+  const dirs=[...new Set([this.config.supervisor.directory,...this.config.tasks.map(task=>task.directory)])];
+  return activeSessions(await Promise.all(dirs.map(directory=>this.oc.status(directory))));
+ }
+ async handleInteractions(entry,deadline){
+  if(!this.state||!entry.id)return false;
+  const state=this.state.tasks[entry.id];
+  const attempts=Object.keys(this.state.interactions??{}).length;
+  let handled=false;
+  const outsideTask=this.activeTaskId!==entry.id;
+  const start=this.clock();
+  const until=outsideTask&&entry.maxMinutes!=null?Math.min(deadline,start+entry.maxMinutes*60000-(state?.elapsedMs??0)):deadline;
+  try{handled=await handleInteractions(this,entry,until);return handled;}
+  finally{
+   const current=this.state.tasks[entry.id];
+   if(outsideTask&&current&&(handled||Object.keys(this.state.interactions??{}).length>attempts))current.elapsedMs=(current.elapsedMs??0)+Math.max(0,this.clock()-start);
+  }
+ }
  async assertGloballyIdle(){
   const dirs=[...new Set([this.config.supervisor.directory,...this.config.tasks.map(t=>t.directory)])];
   const statuses=await Promise.all(dirs.map(d=>this.oc.status(d)));
   const busy=activeSessions(statuses);
   if(busy.length)throw Error(`Active OpenCode session(s): ${busy.join(', ')}. Nightshift will not overlap.`);
   for(const entry of [this.config.supervisor,...this.config.tasks].filter(entry=>entry.session)){
+   if(this.questionSession===entry.session)continue;
    let pending;
    try{pending=await this.oc.pendingInteractions(entry.session,entry.directory);}
    catch(error){if(error.status===404||/HTTP 404/.test(error.message??''))continue;throw error;}
@@ -127,6 +152,11 @@ export class Nightshift {
   const dirs=[...new Set([this.config.supervisor.directory,...this.config.tasks.map(t=>t.directory)])];
   const poll=this.config.pollMs??3000;
   while(this.clock()<deadline&&(!this.stopRequested||allowStop)){
+   if(this.state&&!this.handlingQuestion&&!allowStop){
+    for(const task of this.config.tasks.filter(task=>task.session&&!['accepted','blocked','budget_exhausted','needs_human_review'].includes(this.state.tasks[task.id]?.status))){
+     await this.handleInteractions(task,deadline);
+    }
+   }
    const statuses=await Promise.all(dirs.map(directory=>this.oc.status(directory)));
    const busy=statuses.flatMap((status,index)=>Object.entries(status??{})
     .filter(([,value])=>['busy','retry'].includes(value?.type??value?.status))
@@ -183,8 +213,16 @@ export class Nightshift {
   const watchdog=this.config.watchdog??{};
   while(this.clock()<deadline&&(!this.stopRequested||allowStop)){
     this.assertTaskNotRestarted();
+    if(!supervisor&&await this.handleInteractions(entry,deadline)){
+     firstIdleAt=null;lastProgress=this.clock();
+     continue;
+    }
     const statuses=await this.oc.status(entry.directory);
     const state=normalizeStatus(statuses,entry.session);
+    if(supervisor){
+     const pending=await this.oc.pendingInteractions(entry.session,entry.directory).catch(error=>{if(error.status===404)return {};throw error;});
+     if(pending.permissions||pending.forms)throw Error('Read-only supervisor requested an interaction instead of a structured answer');
+    }
     const messages=await this.oc.messages(entry.session,entry.directory);
     this.assertTaskNotRestarted();
     const result=extractAssistant(messages,known);
@@ -322,6 +360,7 @@ export class Nightshift {
    await this.preflight({createSessions:true});
    const taskQueue=[...this.config.tasks].sort((a,b)=>(a.priority??100)-(b.priority??100)).map(task=>task.id);
    const queued=new Set(taskQueue);
+   const knownTasks=new Set(taskQueue);
    while(taskQueue.length){
     const taskId=taskQueue.shift();
     queued.delete(taskId);
@@ -404,7 +443,7 @@ export class Nightshift {
     this.activeTaskId=null;
     if(once)break;
     for(const task of [...this.config.tasks].sort((a,b)=>(a.priority??100)-(b.priority??100))){
-     if(!this.state.tasks[task.id]&&!queued.has(task.id)){taskQueue.push(task.id);queued.add(task.id);}
+     if(!knownTasks.has(task.id)&&!queued.has(task.id)){taskQueue.push(task.id);queued.add(task.id);knownTasks.add(task.id);}
     }
     taskQueue.sort((a,b)=>(this.config.tasks.find(t=>t.id===a)?.priority??100)-(this.config.tasks.find(t=>t.id===b)?.priority??100));
     for(const restartId of this.restartRequests){

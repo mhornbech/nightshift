@@ -141,8 +141,10 @@ export class OpenCode {
       this.req('GET',`${sessionPath}/form`,dir)
     ]);
     if(!Array.isArray(permissions?.data)||!Array.isArray(forms?.data))throw Error('OpenCode returned an invalid pending-interaction response');
-    return {permissions:permissions.data.length,forms:forms.data.length};
+    return {permissions:permissions.data.length,forms:forms.data.length,permissionRequests:permissions.data,formRequests:forms.data};
   }
+  replyPermission(id,dir,requestId){return this.req('POST',`/api/session/${encodeURIComponent(id)}/permission/${encodeURIComponent(requestId)}/reply`,dir,{decision:'once'});}
+  replyForm(id,dir,formId,answer){return this.req('POST',`/api/session/${encodeURIComponent(id)}/form/${encodeURIComponent(formId)}/reply`,dir,{answer});}
   abort(id,dir){return this.req('POST',`/api/session/${encodeURIComponent(id)}/interrupt`,dir);}
   async waitIdle(id,dir,deadline,poll=2500) {
     let observedBusy=false;

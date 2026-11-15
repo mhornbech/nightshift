@@ -372,6 +372,13 @@ function activityDescription(item,taskTitle){
   case 'run_stopped':return {title:activityLabels.run_stopped,detail:item.session?`Session: ${item.session}`:null};
   case 'task_saved':return {title:`${activityLabels.task_saved}${task}`,detail:null};
   case 'task_deleted':return {title:`${activityLabels.task_deleted}${task}`,detail:null};
+  case 'permission_requested':return {title:`Tilladelse anmodet${task}`,detail:item.message??null};
+  case 'permission_granted':return {title:`Tilladelse givet${task}`,detail:item.message??null};
+  case 'permission_error':return {title:`Tilladelse kunne ikke bekræftes${task}`,detail:item.message??null};
+  case 'question_requested':return {title:`Spørgsmål til supervisoren${task}`,detail:item.message??null};
+  case 'question_answered':return {title:`Supervisoren besvarede spørgsmålet${task}`,detail:item.message??null};
+  case 'question_error':return {title:`Spørgsmålet kunne ikke besvares${task}`,detail:item.message??null};
+  case 'question_settled_externally':return {title:`Spørgsmålet blev besvaret andetsteds${task}`,detail:item.message??null};
   case 'error':return {title:`${activityLabels.error}${task}`,detail:item.message??null};
   default:return {title:item.type??'Ukendt hændelse',detail:item.message??null};
  }
