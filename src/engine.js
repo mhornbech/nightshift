@@ -46,7 +46,7 @@ export class UnresolvedActivity extends Error {
 }
 export class Nightshift {
  constructor(config,paths,oc=new OpenCode(config.server),clock=()=>Date.now()){
-  this.config=config;this.paths=paths;this.oc=oc;this.clock=clock;this.state=null;this.ready=new Promise(resolve=>{this.markReady=resolve;});this.persistQueue=Promise.resolve();this.stopRequested=false;this.activeEntry=null;this.activeTaskId=null;this.activeCallTaskId=null;this.restartRequests=new Set();this.restartOperations=new Map();this.submittedCalls=new Map();this.queueWaitMs=0;
+  this.instanceId=randomUUID();this.config=config;this.paths=paths;this.oc=oc;this.clock=clock;this.state=null;this.ready=new Promise(resolve=>{this.markReady=resolve;});this.persistQueue=Promise.resolve();this.stopRequested=false;this.activeEntry=null;this.activeTaskId=null;this.activeCallTaskId=null;this.restartRequests=new Set();this.restartOperations=new Map();this.submittedCalls=new Map();this.queueWaitMs=0;
  }
  // Absolute run deadline in ms, or Infinity when unset (the default). Reading it fresh each
  // call means a "stop at" change made while a run is active takes effect immediately: the
@@ -151,13 +151,16 @@ export class Nightshift {
   const dirs=[...new Set([this.config.supervisor.directory,...this.config.tasks.map(task=>task.directory),...Array.from(this.submittedCalls.values(),call=>call.directory)])];
   return activeSessions(await Promise.all(dirs.map(directory=>this.oc.status(directory))));
  }
- async submitPrompt(entry,prompt){
+ async submitPrompt(entry,prompt,{interaction}={}){
   let record=this.currentCall;
   if(!record||record.session!==entry.session){
-   record=createCall({key:randomUUID(),entry,prompt,known:[],deadline:Infinity,supervisor:false,task:this.activeTaskId,now:this.clock()});
+   const known=(await this.oc.messages(entry.session,entry.directory)).map(message=>message.info?.id??message.id);
+   record=createCall({key:randomUUID(),entry,prompt,known,deadline:interaction?.deadline??Infinity,supervisor:false,task:entry.id??this.activeTaskId,taskVersion:entry.id?taskVersion(entry):null,now:this.clock()});
+   record.detached=true;
    (this.state.calls??={})[record.id]=record;
   }
-  return submitJournaled(this,entry,prompt,record);
+  if(interaction)record.known=(await this.oc.messages(entry.session,entry.directory)).map(message=>message.info?.id??message.id);
+  return submitJournaled(this,entry,prompt,record,{interaction});
  }
  async interruptSession(entry){
   const submitted=this.submittedCalls.get(entry.session);
@@ -259,6 +262,7 @@ export class Nightshift {
   let idleUntil=this.clock()+(this.config.watchdog?.sessionIdleMs??300000);
   while(!this.stopRequested||allowStop){
    if(this.clock()>=deadline)throw new BudgetReached('Run budget reached while waiting for OpenCode sessions to become idle');
+   if(this.state&&!this.handlingQuestion&&!allowStop)await this.settleDetachedCalls(deadline);
    if(this.state&&!this.handlingQuestion&&!allowStop){
     for(const task of this.config.tasks.filter(task=>task.session&&!TERMINAL_TASK_STATUSES.has(this.state.tasks[task.id]?.status))){
      const start=this.clock();
@@ -314,6 +318,29 @@ export class Nightshift {
   }
   throw new StopRequested('Stopped by user');
  }
+ async settleDetachedCalls(deadline){
+  for(const record of Object.values(this.state.calls??{})){
+   if(!record.detached||['completed','failed','reconciled'].includes(record.status))continue;
+   const task=this.config.tasks.find(task=>task.id===record.task);
+   if(!task)throw new UnresolvedActivity('A detached continuation no longer has an approved task',[record.session]);
+   const previous=this.activeTaskId,priorEntry=this.activeEntry,priorCallTask=this.activeCallTaskId;
+   const start=this.clock(),waitStart=this.queueWaitMs;
+   this.activeTaskId=task.id;
+   try{await this.call(task,record.prompt,Math.min(deadline,record.deadline??Infinity),{key:record.key});}
+   catch(error){
+    if(error instanceof UnresolvedActivity)throw error;
+    await this.reconcileSubmittedCalls();
+    const state=this.state.tasks[task.id];state.status=error instanceof BudgetReached?'budget_exhausted':'needs_human_review';state.lastReason=String(error.message);
+   }finally{
+    if(previous!==task.id){
+     const elapsed=Math.max(0,this.clock()-start-(this.queueWaitMs-waitStart));
+     const state=this.state.tasks[task.id];state.elapsedMs=(state.elapsedMs??0)+elapsed;
+     this.queueWaitMs+=elapsed;
+    }
+    this.activeTaskId=previous;this.activeEntry=priorEntry;this.activeCallTaskId=priorCallTask;await this.persist();
+   }
+  }
+ }
  async ensureSupervisorReadOnly(){
   const {session:sessionId,directory}=this.config.supervisor;
   const model=this.config.defaultModel??await this.oc.defaultModel(directory);
@@ -339,7 +366,7 @@ export class Nightshift {
    throw error;
   }finally{this.currentCall=previous;}
  }
- async executeCall(entry,prompt,deadline,{supervisor=false,allowStop=false,key,record}={}){
+ async executeCall(entry,prompt,deadline,{supervisor=false,allowStop=false,key,record,task:sourceTask}={}){
   if(record){
    if(entry.session!==record.session||entry.directory!==record.directory)throw new UnresolvedActivity('Saved call belongs to a different native session',[record.session]);
    const busy=await this.serverActivity();
@@ -359,12 +386,12 @@ export class Nightshift {
    const before=await this.oc.messages(entry.session,entry.directory);
    const known=before.map(message=>message.info?.id??message.id);
    if(this.clock()>=deadline)throw new BudgetReached('Time budget reached before sending an OpenCode prompt');
-   const task=this.config.tasks.find(task=>task.id===this.activeTaskId);
-   record=createCall({key,entry,prompt,known,deadline,supervisor,task:this.activeTaskId,taskVersion:task?taskVersion(task):null,now:this.clock()});
+   const task=this.config.tasks.find(task=>task.id===(sourceTask??this.activeTaskId));
+   record=createCall({key,entry,prompt,known,deadline,supervisor,task:sourceTask??this.activeTaskId,taskVersion:task?taskVersion(task):null,now:this.clock()});
    (this.state.calls??={})[record.id]=record;this.currentCall=record;
    await this.persist();
   }
-  const known=new Set(record.known);
+  let known=new Set(record.known);
   this.activeEntry=entry;
   this.activeCallTaskId=this.activeTaskId;
   this.assertTaskNotRestarted();
@@ -377,6 +404,7 @@ export class Nightshift {
   while(this.clock()<deadline&&(!this.stopRequested||allowStop)){
     this.assertTaskNotRestarted();
     if(!supervisor&&await this.handleInteractions(entry,deadline)){
+     known=new Set(record.known);
      firstIdleAt=null;lastProgress=this.clock();
      continue;
     }
@@ -604,7 +632,7 @@ export class Nightshift {
    checkpoint.observedEffortMs=0;checkpoint.observedQueueWaitMs=0;
   }
   await this.persist();
-  for(const record of Object.values(this.state.calls??{})){
+  for(const record of Object.values(this.state.calls??{}).sort((a,b)=>Number(b.supervisor)-Number(a.supervisor))){
    if(['completed','reconciled'].includes(record.status))continue;
    const task=this.config.tasks.find(task=>task.id===record.task);
    const state=this.state.tasks[record.task];
@@ -612,7 +640,7 @@ export class Nightshift {
    this.activeTaskId=task?.id??null;
    if(task&&state?.checkpoint)this.cycleTiming={task:task.id,cycle:state.checkpoint.id,start:this.clock(),waitStart:this.queueWaitMs};
    try{
-    if(record.status==='failed'||record.interruptRequested||(!task&&record.task)||task&&record.taskVersion!==taskVersion(task)||this.clock()>=deadline){
+    if(record.status==='failed'||(record.interruptRequested&&!record.questionHandoff)||(!task&&record.task)||task&&record.taskVersion!==taskVersion(task)||this.clock()>=deadline){
      this.submittedCalls.set(record.session,{session:record.session,directory:record.directory,task:record.task,recordId:record.id,interruptRequested:record.interruptRequested===true});
      await this.reconcileSubmittedCalls();
      if(state&&!TERMINAL_TASK_STATUSES.has(state.status)){

@@ -9,13 +9,17 @@ import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
 
 const worker=fileURLToPath(new URL('../fixtures/crash-worker.js',import.meta.url));
-async function fixture(t,{resume=false}={}){
+async function fixture(t,{resume=false,question=false,idleQuestion=false,permission=false}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-recovery-'));
  const tasks=resume?['a','b','c']:['a'];
  for(const id of [...tasks,'sup'])await fs.mkdir(path.join(root,id));
  const sessions=Object.fromEntries([...tasks,'sup'].map(id=>[id,{id,permissions:[]}])) ,messages={},active={},admissions=[];
  for(const id of [...tasks,'sup'])messages[id]=[];
- let seq=0,parked=false,resumed=false;
+ let seq=0,parked=false,resumed=false,questionStarted=false,permissionStarted=false;
+ const form={id:'frm_a',sessionID:'a',title:'Choose approach',fields:[{key:'choice',type:'string',required:true,options:[{value:'simple',label:'Simple'}]}],state:{status:'pending'}};
+ const permit={id:'per_a',sessionID:'a',action:'shell',resources:['node test.mjs']};
+ let pendingForms=[],pendingPermissions=[],formReplies=0,permissionReplies=0,interrupts=0;
+ const finish=id=>setTimeout(()=>{messages[id].push({id:'answer'+(++seq),type:'assistant',content:[{type:'text',text:'Completed and checked'}]},{id:'idle'+(++seq),type:'idle',outcome:'succeeded'});delete active[id];},80);
  const server=http.createServer(async(req,res)=>{
   let body='';for await(const chunk of req)body+=chunk;
   const input=body?JSON.parse(body):{},url=new URL(req.url,'http://localhost'),parts=url.pathname.split('/').filter(Boolean),id=parts[2];
@@ -25,7 +29,15 @@ async function fixture(t,{resume=false}={}){
   if(parts.length===3&&req.method==='GET')return send(sessions[id]);
   if(parts.length===3&&req.method==='PATCH'){sessions[id].permissions=input.permissions;return send(sessions[id]);}
   if(parts[3]==='model'){sessions[id].model=input.model;return send({});}
-  if(['permission','form','inbox'].includes(parts[3]))return send([]);
+  if(parts[3]==='inbox')return send([]);
+  if(parts[3]==='form'){
+   if(req.method==='POST'){formReplies++;form.state={status:'answered',answer:input.answer};pendingForms=[];active.a={type:'running'};finish('a');return send({});}
+   return send(parts[4]?form:id==='a'?pendingForms:[]);
+  }
+  if(parts[3]==='permission'){
+   if(req.method==='POST'){permissionReplies++;pendingPermissions=[];finish('a');return send({});}
+   return send(id==='a'?pendingPermissions:[]);
+  }
   if(parts[3]==='message'){
    if(parts[4]){const message=messages[id].find(message=>message.id===parts[4]);return send(message??{},message?200:404);}
    return send([...messages[id]].reverse());
@@ -35,17 +47,24 @@ async function fixture(t,{resume=false}={}){
    if(existing)return send({id:existing.id});
    admissions.push({id,text:input.text,messageID:input.id});
    messages[id].push({id:input.id,type:'user',text:input.text,metadata:input.metadata});active[id]={type:'running'};
+   if(id==='a'&&question&&!questionStarted){questionStarted=true;pendingForms=[form];if(idleQuestion)delete active.a;return send({id:input.id});}
+   if(id==='a'&&permission&&!permissionStarted){permissionStarted=true;pendingPermissions=[permit];return send({id:input.id});}
    let output='Completed and checked';
    if(id==='sup'){
     const context=JSON.parse(input.text.split('CONTEXT:\n')[1]);
-    if(resume&&context.task.id==='a'&&!parked){parked=true;output=JSON.stringify({action:'PARK_TASK',taskVersion:context.taskVersion,reason:'Missing fixture'});}
+    if(input.text.includes('answering a developer question'))output=JSON.stringify({action:'ANSWER',answer:{choice:'simple'},reason:'Use the simplest approved approach'});
+    else if(resume&&context.task.id==='a'&&!parked){parked=true;output=JSON.stringify({action:'PARK_TASK',taskVersion:context.taskVersion,reason:'Missing fixture'});}
     else if(resume&&context.task.id==='b'&&!resumed){resumed=true;const target=context.parkedTasks.find(task=>task.id==='a');output=JSON.stringify({action:'RESUME_TASK',taskId:'a',taskVersion:target.taskVersion,reason:'Fixture now available'});}
     else output=JSON.stringify({action:'ACCEPT',reason:'Verified'});
    }
    setTimeout(()=>{messages[id].push({id:'answer'+(++seq),type:'assistant',content:[{type:'text',text:output}]},{id:'idle'+(++seq),type:'idle',outcome:'succeeded'});delete active[id];},80);
    return send({id:input.id});
   }
-  if(parts[3]==='interrupt'){delete active[id];return send({interrupted:true});}
+  if(parts[3]==='interrupt'){
+   interrupts++;delete active[id];
+   if(id==='a'&&pendingForms.length){pendingForms=[];form.state={status:'cancelled'};messages.a.push({id:'cancelled'+(++seq),type:'assistant',finish:'error',error:{message:'Interrupted question'},content:[]});}
+   return send({interrupted:true});
+  }
   return send({},404);
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -63,7 +82,7 @@ async function fixture(t,{resume=false}={}){
   t.after(()=>child.kill('SIGKILL'));
   return {child,exited,output:()=>({out,err})};
  };
- return {root,admissions,stateFile,launch};
+ return {root,admissions,stateFile,launch,counts:()=>({formReplies,permissionReplies,interrupts})};
 }
 
 for(const point of ['before_native','after_accept','after_worker_result','during_review']){
@@ -98,3 +117,32 @@ test('a crash after a resume effect does not repeat it or interrupt the current 
  for(const id of ['a','b','c'])assert.equal(state.tasks[id].status,'accepted');
  assert.equal(state.tasks.b.iterations,1);assert.equal(state.tasks.a.iterations,2);
 });
+
+for(const [point,options] of [
+ ['during_question',{question:true}],
+ ['before_question_reply',{question:true}],
+ ['after_question_continuation',{question:true}],
+ ['after_form_reply',{question:true,idleQuestion:true}],
+ ['before_permission_reply',{permission:true}],
+ ['after_permission_reply',{permission:true}]
+]){
+ test(`process death ${point} reconciles the interaction without duplicate effects`,async t=>{
+  const h=await fixture(t,options),first=h.launch(point);
+  for(let i=0;i<500&&!first.output().out.includes('stoppedAt');i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.match(first.output().out,/stoppedAt/,JSON.stringify(first.output()));
+  first.child.kill('SIGKILL');await first.exited;
+  const second=h.launch(),[code]=await second.exited;
+  assert.equal(code,0,JSON.stringify(second.output()));
+  const state=JSON.parse(await fs.readFile(h.stateFile,'utf8'));
+  assert.equal(state.tasks.a.status,'accepted',state.tasks.a.lastReason);
+  assert.equal(state.tasks.a.iterations,1);assert.ok(state.tasks.a.elapsedMs>=12000);
+  const calls=h.admissions.filter(call=>call.id==='a');
+  assert.equal(calls.length,options.question&&!options.idleQuestion?2:1);
+  if(options.question){
+   assert.equal(h.admissions.filter(call=>call.id==='sup'&&call.text.includes('answering a developer question')).length,1);
+   assert.equal(h.counts().interrupts,options.idleQuestion?0:1);
+   assert.equal(h.counts().formReplies,options.idleQuestion?1:0);
+  }
+  if(options.permission)assert.equal(h.counts().permissionReplies,1);
+ });
+}

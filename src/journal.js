@@ -6,12 +6,13 @@ export function createCall({key,entry,prompt,known,deadline,supervisor,task,task
   status:'prepared',createdAt:now,observedAt:now,submissions:[]};
 }
 
-export async function submitJournaled(ns,entry,text,record,{replay=false}={}){
+export async function submitJournaled(ns,entry,text,record,{replay=false,interaction}={}){
  let submission=record.submissions.at(-1);
  if(!replay){
   submission={id:record.id+(record.submissions.length?'_r'+record.submissions.length:''),text,status:'prepared'};
   record.submissions.push(submission);
   record.interruptRequested=false;
+  if(interaction){interaction.continuationId=submission.id;interaction.callId=record.id;}
  }
  if(!submission)throw Error('Journal has no submission to reconcile');
  const metadata={nightshiftAction:record.id};

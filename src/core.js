@@ -180,6 +180,11 @@ export class OpenCode {
   }
   replyPermission(id,dir,requestId){return this.req('POST',`/api/session/${encodeURIComponent(id)}/permission/${encodeURIComponent(requestId)}/reply`,dir,{decision:'once'});}
   replyForm(id,dir,formId,answer){return this.req('POST',`/api/session/${encodeURIComponent(id)}/form/${encodeURIComponent(formId)}/reply`,dir,{answer});}
+  async form(id,dir,formId){
+    const response=await this.req('GET',`/api/session/${encodeURIComponent(id)}/form/${encodeURIComponent(formId)}`,dir);
+    if(!response?.data?.id)throw Error('OpenCode returned an invalid form response');
+    return response.data;
+  }
   abort(id,dir){return this.req('POST',`/api/session/${encodeURIComponent(id)}/interrupt?resume=false`,dir);}
   async waitIdle(id,dir,deadline,poll=2500) {
     let observedBusy=false;
