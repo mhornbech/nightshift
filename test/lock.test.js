@@ -47,3 +47,16 @@ test('competing starters cannot both reclaim a dead owner',async t=>{
  assert.equal(winners.length,1);
  await winners[0].value();
 });
+
+test('helper death before readiness cannot strand a lock owned by the still-live caller',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-lock-helper-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const file=path.join(root,'lock'),hook=path.join(root,'die-before-ready.cjs');
+ await fs.writeFile(hook,"const write=process.stdout.write.bind(process.stdout);process.stdout.write=chunk=>{if(chunk==='LOCKED\\n')process.exit(7);return write(chunk);};");
+ const original=process.env.NODE_OPTIONS;
+ try{
+  process.env.NODE_OPTIONS=`--require ${hook}`;
+  await assert.rejects(acquireLock(file));
+ }finally{if(original===undefined)delete process.env.NODE_OPTIONS;else process.env.NODE_OPTIONS=original;}
+ const release=await acquireLock(file);await release();
+});

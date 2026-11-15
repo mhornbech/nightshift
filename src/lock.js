@@ -30,14 +30,24 @@ export async function acquireLock(file,{waitMs=0}={}){
  let errors='',ready=false;
  child.stderr.setEncoding('utf8').on('data',chunk=>{errors=(errors+chunk).slice(-2000);});
  const ended=new Promise(resolve=>child.once('close',(code,signal)=>resolve({code,signal})));
- await new Promise((resolve,reject)=>{
+ try{await new Promise((resolve,reject)=>{
   const timeout=setTimeout(()=>{child.kill('SIGTERM');reject(Error('Timed out acquiring local process lock'));},10000);
   child.once('error',error=>{clearTimeout(timeout);reject(Error(`Cannot acquire local lock (Linux flock is required): ${error.message}`));});
   child.stdout.once('data',chunk=>{
    if(String(chunk).trim()==='LOCKED'){ready=true;clearTimeout(timeout);resolve();}
   });
   child.once('close',()=>{clearTimeout(timeout);if(!ready)reject(Error(errors.trim()||'Lock exists; another Nightshift process owns it'));});
- });
+ });}catch(error){
+  // A helper can die after writing our owner record but before signalling
+  // readiness. No lease was handed to the caller; do not strand a live PID.
+  if(child.exitCode===null&&child.signalCode===null)child.kill('SIGTERM');
+  await ended;
+  try{
+   const saved=JSON.parse(await fs.readFile(file,'utf8'));
+   if(saved.token===owner.token)await fs.unlink(file);
+  }catch(cleanupError){if(cleanupError.code!=='ENOENT')error.message+=`; lock cleanup: ${cleanupError.message}`;}
+  throw error;
+ }
  let released=false;
  return async()=>{
   if(released)return;
