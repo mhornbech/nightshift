@@ -224,9 +224,21 @@ export class Nightshift {
    if(this.state&&!this.handlingQuestion&&!allowStop){
     for(const task of this.config.tasks.filter(task=>task.session&&!TERMINAL_TASK_STATUSES.has(this.state.tasks[task.id]?.status))){
      const start=this.clock();
-     const handled=await this.handleInteractions(task,deadline);
-     if(task.id!==this.activeTaskId)this.queueWaitMs+=Math.max(0,this.clock()-start);
-     if(handled)idleUntil=this.clock()+(this.config.watchdog?.sessionIdleMs??300000);
+     try{
+      const handled=await this.handleInteractions(task,deadline);
+      if(handled)idleUntil=this.clock()+(this.config.watchdog?.sessionIdleMs??300000);
+     }catch(error){
+      if(error instanceof StopRequested||error instanceof TaskRestartRequested||error instanceof UnresolvedActivity)throw error;
+      if(this.clock()>=Math.min(deadline,this.runStopAt()))throw error;
+      const taskState=this.state.tasks[task.id]??={iterations:0,elapsedMs:0,recoveries:0};
+      taskState.status=error instanceof BudgetReached?'budget_exhausted':'needs_human_review';
+      taskState.lastReason=String(error.message);
+      event(this.state,'error',{task:task.id,phase:'pending_interaction',message:String(error.message)});
+      await this.reconcileSubmittedCalls();
+      await this.persist();
+     }finally{
+      if(task.id!==this.activeTaskId)this.queueWaitMs+=Math.max(0,this.clock()-start);
+     }
     }
    }
    const sampleStart=this.clock();

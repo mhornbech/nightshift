@@ -232,3 +232,57 @@ test('zero idle grace checks actual status but never waits on busy sessions',asy
  await assert.rejects(busy.ns.run(),/did not become idle/);
  assert.deepEqual(developerPrompts(busy),[]);
 });
+
+test('a failed startup question parks its task without stopping the queue',async t=>{
+ let first=true;
+ const h=await runtimeFixture(t,{onPrompt:async({id,reply})=>{
+  if(id!=='sup'||!first)return false;
+  first=false;reply('sup','Invalid answer format');return true;
+ }});
+ const original=structuredClone(h.config.tasks);
+ h.api.pendingInteractions=async id=>id==='a'?{permissions:0,forms:1,permissionRequests:[],formRequests:[{id:'frm_a',sessionID:'a',title:'Which approach?',fields:[{key:'choice',type:'string'}]}]}:{permissions:0,forms:0,permissionRequests:[],formRequests:[]};
+ await h.ns.run();
+ assert.deepEqual(developerPrompts(h),['b','c']);
+ assert.equal(h.ns.state.tasks.a.status,'needs_human_review');
+ assert.equal(h.ns.state.tasks.c.status,'accepted');
+ assert.deepEqual(h.config.tasks,original);
+ assert.ok(h.ns.state.events.some(event=>event.task==='a'&&event.phase==='pending_interaction'));
+});
+
+test('a stalled supervisor answering a startup question is reconciled before advancing',async t=>{
+ let first=true;
+ const h=await runtimeFixture(t,{watchdog:{busyNoProgressMs:1500},onPrompt:async({id,active,reply})=>{
+  if(id!=='sup'||!first)return false;
+  first=false;active.sup={type:'busy'};reply('sup','Thinking');return true;
+ }});
+ h.api.pendingInteractions=async id=>id==='a'?{permissions:0,forms:1,permissionRequests:[],formRequests:[{id:'frm_a',sessionID:'a',title:'Which approach?',fields:[{key:'choice',type:'string'}]}]}:{permissions:0,forms:0,permissionRequests:[],formRequests:[]};
+ await h.ns.run();
+ assert.deepEqual(h.calls.filter(call=>call.type==='abort').map(call=>call.id),['sup']);
+ assert.deepEqual(developerPrompts(h),['b','c']);
+ assert.equal(h.ns.state.tasks.c.status,'accepted');
+});
+
+for(const hours of [16,64]){
+ test(`scripted progress over ${hours} virtual hours preserves queue continuation`,async t=>{
+  let finishAt;
+  const h=await runtimeFixture(t,{tickMs:30000,onPrompt:async({id,active,reply})=>{
+   if(id!=='a')return false;
+   finishAt=h.ns.clock()+hours*3600000;
+   active.a={type:'busy'};reply('a','Starting');return true;
+  }});
+  const messages=h.api.messages;let chunks=0;
+  h.api.messages=async id=>{
+   if(id==='a'&&h.active.a){
+    h.messages.a[0].content[0].text=`Observed progress ${++chunks}`;
+    if(h.ns.clock()>=finishAt)delete h.active.a;
+   }
+   return messages(id);
+  };
+  await h.ns.run();
+  assert.deepEqual(developerPrompts(h),['a','b','c']);
+  assert.equal(h.ns.state.tasks.a.status,'accepted');
+  assert.equal(h.ns.state.tasks.c.status,'accepted');
+  assert.ok(h.ns.state.tasks.a.elapsedMs>=hours*3600000);
+  assert.equal(h.calls.filter(call=>call.type==='abort').length,0);
+ });
+}
