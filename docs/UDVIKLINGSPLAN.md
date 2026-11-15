@@ -75,6 +75,8 @@ Kodegrundlag: [watchdog og promptforløb](../src/engine.js#L199), [venten på ak
 
 **2. Afgrænsede styringsværktøjer til supervisoren**
 
+Implementeret del: `UPDATE_PLAN`, `PARK_TASK` og `RESUME_TASK` med taskversionskontrol, logning og bevarelse af forbrug. Genoptagelse kan anmodes under et andet review og følger brugerens eksisterende prioritet. Se [status og begrænsninger](IMPLEMENTERINGSSTATUS.md); afsnittets fulde færdigkriterium er fortsat et udviklingsmål.
+
 Eksponér de små handlinger fra mandatet ovenfor gennem et valideret interface. Modellen skal modtage struktureret status og kunne vælge parkering, genoptagelse, verifikation og ændring af intern fremgangsmåde. Koden kontrollerer gyldige tilstandsskift, brugerens grænser og faktisk effekt, så vi undgår mange hårdkodede faglige beslutningsregler.
 
 Opgavebeskrivelse, scope, prioritet og budgetter skal være utilgængelige for redigering gennem supervisorens værktøjer. Interne planer og næste instruktion må ikke fungere som en skjult ny opgavebeskrivelse. Gem taskversion, handling, begrundelse og resultat, og afvis en handling, hvis brugeren har ændret tasken, så beslutningsgrundlaget ikke længere gælder. En genoptagelse skal bevare brugt budget og reviewtæller.
