@@ -31,6 +31,18 @@ test('developer session preparation failure does not prevent other tasks from ru
  assert.equal(h.ns.state.tasks.c.status,'accepted');
 });
 
+test('a native session in the wrong project is refused without replacing it or blocking other tasks',async t=>{
+ const h=await runtimeFixture(t);
+ const session=h.api.session;
+ h.api.session=async id=>id==='a'?{id,location:{directory:h.config.tasks[1].directory}}:session(id);
+ await h.ns.run();
+ assert.deepEqual(developerPrompts(h),['b','c']);
+ assert.equal(h.ns.state.tasks.a.status,'needs_human_review');
+ assert.match(h.ns.state.tasks.a.lastReason,/different project directory/);
+ assert.equal(h.config.tasks[0].session,'a');
+ assert.equal(h.ns.state.tasks.c.status,'accepted');
+});
+
 test('an unavailable supervisor remains a run-wide preparation failure',async t=>{
  const h=await runtimeFixture(t);
  h.api.session=async()=>{throw Error('Supervisor unavailable');};

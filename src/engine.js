@@ -114,7 +114,11 @@ export class Nightshift {
  async ensureSession(entry,{create=true}={}){
   if(create)await prepareTaskDirectory(entry,this.paths.config);
   if(entry.session){
-   try{await this.oc.session(entry.session,entry.directory);return;}
+   try{
+    const session=await this.oc.session(entry.session,entry.directory);
+    if(session.location?.directory&&path.resolve(session.location.directory)!==path.resolve(entry.directory))throw Error('Assigned OpenCode session belongs to a different project directory; reassign it explicitly');
+    return;
+   }
    catch(error){if(error.status!==404&&!/HTTP 404/.test(error.message??''))throw error;}
   }
   if(!create)return;
@@ -375,7 +379,8 @@ export class Nightshift {
    if(entry.session!==record.session||entry.directory!==record.directory)throw new UnresolvedActivity('Saved call belongs to a different native session',[record.session]);
    const busy=await this.serverActivity();
    if(busy.some(id=>id!==entry.session))throw new UnresolvedActivity('External activity prevents recovery of saved native work',busy);
-   await this.oc.session(entry.session,entry.directory);
+   const native=await this.oc.session(entry.session,entry.directory);
+   if(native.location?.directory&&path.resolve(native.location.directory)!==path.resolve(entry.directory))throw new UnresolvedActivity('Saved native session moved to another project directory',[entry.session]);
    if(supervisor){
     const session=await this.oc.session(entry.session,entry.directory);
     if(!session.permissions?.some(rule=>rule.action==='*'&&rule.resource==='*'&&rule.effect==='deny'))throw new UnresolvedActivity('Saved supervisor permissions cannot be verified',[entry.session]);

@@ -45,7 +45,8 @@ export async function ensureSupervisorSession({config,configPath,workspaceRoot,o
   const directory=path.resolve(workspaceRoot,supervisor?.directory??'.nightshift/supervisor');
   if(supervisor?.session){
    try{
-    await oc.session(supervisor.session,directory);
+    const session=await oc.session(supervisor.session,directory);
+    if(session.location?.directory&&path.resolve(session.location.directory)!==directory)throw Error('Supervisor session belongs to a different directory; correct its assignment explicitly');
     return {created:false,session:supervisor.session};
    }catch(error){
     if(!isSessionMissing(error))throw error;
