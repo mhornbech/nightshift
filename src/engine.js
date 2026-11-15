@@ -1,3 +1,4 @@
+import {prepareTaskDirectory} from './task-directory.js';
 import fs from 'node:fs/promises';
 import {projectInstructions} from './instructions.js';
 import {safeRead,safeList,validateReadRequest,evidence,acquireLock} from './safety.js';
@@ -83,6 +84,7 @@ export class Nightshift {
   await write;
  }
  async ensureSession(entry,{create=true}={}){
+  if(create)await prepareTaskDirectory(entry,this.paths.config);
   if(entry.session){
    try{await this.oc.session(entry.session,entry.directory);return;}
    catch(error){if(error.status!==404&&!/HTTP 404/.test(error.message??''))throw error;}
@@ -103,7 +105,8 @@ export class Nightshift {
   const tasks=this.config.tasks.filter(task=>!completed.has(this.state?.tasks?.[task.id]?.status));
   const entries=[this.config.supervisor,...tasks];
   for(const s of entries){
-   await fs.access(s.directory);
+   if(createSessions)await prepareTaskDirectory(s,this.paths.config);
+   if(!s.createDirectory)await fs.access(s.directory);
    await this.ensureSession(s,{create:createSessions});
   }
   await this.assertGloballyIdle();

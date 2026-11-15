@@ -660,3 +660,37 @@ test('tasks can be added and reordered during a live run',async t=>{
  assert.equal(h.config.tasks[0].id,'added');
  child.emit('close',0);
 });
+
+test('new task folders are reserved safely and created only at live session assignment',async t=>{
+ const h=await setup(t);
+ const create=async(id,title)=>{
+  const response=await post(h.origin,'/api/tasks',{id,title,goal:'Build it',createDirectory:true});
+  assert.equal(response.status,201,await response.text());
+  return JSON.parse(await fs.readFile(h.configPath,'utf8')).tasks.find(task=>task.id===id);
+ };
+ const first=await create('new-one','../ Café / Demo!');
+ assert.equal(first.directory,'cafe-demo');
+ await assert.rejects(fs.stat(path.join(h.root,first.directory)),{code:'ENOENT'});
+ const second=await create('new-two','Café Demo');
+ assert.equal(second.directory,'cafe-demo-2');
+ await fs.mkdir(path.join(h.root,'task'));
+ assert.equal((await create('new-three','???')).directory,'task-2');
+ const config=JSON.parse(await fs.readFile(h.configPath,'utf8'));
+ config.tasks=config.tasks.filter(task=>task.id==='new-one').map(task=>({...task,directory:path.join(h.root,task.directory)}));
+ const calls=[];
+ await assignMissingSessions(config,h.configPath,{
+  createSession:async directory=>{assert.equal((await fs.stat(directory)).isDirectory(),true);calls.push(directory);return {id:'new-session'};}
+ });
+ assert.deepEqual(calls,[path.join(h.root,'cafe-demo')]);
+ assert.equal(config.tasks[0].createDirectory,undefined);
+ assert.equal(config.tasks[0].session,'new-session');
+});
+
+test('live folder creation refuses a collision or symlink without creating a session',async t=>{
+ const h=await setup(t);
+ const target=path.join(h.root,'reserved');
+ await fs.symlink(h.project,target);
+ await assert.rejects(assignMissingSessions({...h.config,tasks:[{id:'new',title:'Reserved',directory:target,createDirectory:true}]},h.configPath,{
+  createSession:async()=>assert.fail('must not create a session')
+ }),{code:'EEXIST'});
+});

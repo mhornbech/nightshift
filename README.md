@@ -87,3 +87,10 @@ Run `npm test` to execute the unit tests plus `test/integration.mock.test.js` an
 The tests create disposable Git and non-Git projects and local fake OpenCode v2 HTTP servers. They verify API routes and response shapes, Git/non-Git review evidence, reviewer/worker exchange, bounded recovery, explicit provider-error handling, path containment, task CRUD/session assignment, busy-session waiting, minimum effort and report generation. No real LLM is involved in the automated suite; reviewer and worker responses are deterministic fixtures.
 
 **Live validation:** a two-project OpenAI cycle is recorded in `docs/HANDOVER.md`. Remaining checks are visual TUI history confirmation, actual tool-denial enforcement, and external/manual generation races before unattended use. Never put credentials in the repository or logs.
+
+New dashboard tasks default to a new folder in the workspace. The folder name is
+reserved from the title (for example, `Café Demo` becomes `cafe-demo`), with numeric
+suffixes for names already present or reserved by other tasks. The folder is created
+only when live work starts; saving a task alone creates no folder or OpenCode session.
+Choose an existing project in the task form to keep working in that project instead.
+If the reserved path becomes occupied before starting, Nightshift refuses to reuse it.

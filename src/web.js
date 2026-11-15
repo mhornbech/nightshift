@@ -1,3 +1,4 @@
+import {prepareTaskDirectory} from './task-directory.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {execFile,spawn} from 'node:child_process';
@@ -63,17 +64,31 @@ async function persistConfig(configPath,config){
  await fs.rename(temporary,configPath);
 }
 
+function folderName(title){
+ return title.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,64).replace(/-+$/,'')||'task';
+}
+
+async function reserveTaskDirectory(title,root,tasks){
+ const base=folderName(title);
+ for(let suffix=1;;suffix++){
+  const directory=path.join(root,base+(suffix===1?'':`-${suffix}`));
+  if(tasks.some(task=>task.directory===directory))continue;
+  try{await fs.lstat(directory);}catch(error){if(error.code==='ENOENT')return directory;throw error;}
+ }
+}
+
 export async function assignMissingSessions(config,configPath,oc,state){
  for(const task of config.tasks){
   const taskState=state?.tasks?.[task.id];
   if(['accepted','blocked','budget_exhausted','needs_human_review'].includes(taskState?.status))continue;
+  await prepareTaskDirectory(task,configPath);
   if(task.session){
    try{await oc.session(task.session,task.directory);continue;}
    catch(error){if(error.status!==404&&!/HTTP 404/.test(error.message??''))throw error;}
   }
   const model=task.model??config.defaultModel;
   if(model){
-   const models=await oc.models(task.directory);
+   const models=await oc.models(task.createDirectory?workspaceRootForConfig(configPath):task.directory);
    if(!models.some(item=>item.id===model.id&&item.providerID===model.providerID))throw Error(`Selected model is not available for task ${task.id}`);
   }
   const created=await oc.createSession(task.directory,`Nightshift: ${task.title??task.id}`,model);
@@ -90,7 +105,7 @@ function validateTaskInput(input,existing,projects){
  const title=String(input.title??id).trim();
  if(!title||title.length>120)throw requestError(400,'Task title must be between 1 and 120 characters');
  const directory=String(input.directory??'');
- if(!projects.some(project=>project.directory===directory))throw requestError(400,'Choose a project from the approved project list');
+ if(!input.createDirectory&&!projects.some(project=>project.directory===directory))throw requestError(400,'Choose a project from the approved project list');
  const goal=String(input.goal??'').trim();
  if(!goal)throw requestError(400,'Task goal is required');
  const priority=Number(input.priority??100);
@@ -104,8 +119,9 @@ function validateTaskInput(input,existing,projects){
  if(session&&existing.some(task=>task.id!==input.originalId&&task.session===session))throw requestError(409,`OpenCode session "${session}" is already assigned to another task`);
  const model=input.model??null;
  if(model!==null&&(!model||typeof model!=='object'||typeof model.id!=='string'||!model.id||typeof model.providerID!=='string'||!model.providerID||Object.keys(model).some(key=>!['id','providerID'].includes(key))))throw requestError(400,'Invalid model selection');
+ if(input.createDirectory&&session)throw requestError(400,'New folders cannot reuse a session');
  if(session&&model)throw requestError(400,'Model is locked to the existing session');
- return {id,title,directory,goal,priority,minMinutes,maxMinutes,session,...(model?{model}:{})};
+ return {id,title,directory,goal,priority,minMinutes,maxMinutes,session,...(input.createDirectory?{createDirectory:true}:{}),...(model?{model}:{})};
 }
 
 function authHeaders(password){
@@ -282,7 +298,7 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
      config:{
      stopAt:fresh.stopAt??null,
       defaultModel:fresh.defaultModel??null,
-      tasks:fresh.tasks.map(({id,title,goal,directory,session,model,priority,minMinutes,maxMinutes})=>({id,title:title??id,goal,directory,projectPath:path.relative(workspaceRoot,directory)||'.',session,model:model??null,priority:priority??100,minMinutes:minMinutes??null,maxMinutes:maxMinutes??null})),
+      tasks:fresh.tasks.map(({id,title,goal,directory,session,model,priority,minMinutes,maxMinutes,createDirectory})=>({id,title:title??id,goal,directory,createDirectory:createDirectory===true,projectPath:path.relative(workspaceRoot,directory)||'.',session,model:model??null,priority:priority??100,minMinutes:minMinutes??null,maxMinutes:maxMinutes??null})),
       supervisor:{session:fresh.supervisor.session,directory:fresh.supervisor.directory}
      },
      projects:projects.map(project=>({...project,relativePath:path.relative(workspaceRoot,project.directory)||'.'})),
@@ -382,9 +398,11 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
       let affectedId;
       if(taskCollection){
        const nextPriority=Math.max(0,...fresh.tasks.map(task=>task.priority??100))+1;
-       const task=validateTaskInput({...body,priority:body.priority??nextPriority},fresh.tasks,projects);
+       if(body.createDirectory!==undefined&&typeof body.createDirectory!=='boolean')throw requestError(400,'Invalid folder selection');
+       const directory=body.createDirectory?await reserveTaskDirectory(String(body.title??body.id??''),workspaceRoot,fresh.tasks):body.directory;
+       const task=validateTaskInput({...body,directory,priority:body.priority??nextPriority},fresh.tasks,projects);
        if(task.model){
-        const models=await oc.models(task.directory);
+        const models=await oc.models(task.createDirectory?workspaceRootForConfig(configPath):task.directory);
         if(!models.some(model=>model.id===task.model.id&&model.providerID===task.model.providerID))throw requestError(400,'Selected model is not available');
        }
        if(task.session){
@@ -403,10 +421,11 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
         nextTasks=fresh.tasks.filter(task=>task.id!==id);
        }
        else{
-        const task=validateTaskInput({...body,priority:body.priority??current.priority,originalId:id},fresh.tasks,projects);
+        if(body.createDirectory&&!current.createDirectory)throw requestError(400,'New folders can only be selected when creating a task');
+        const task=validateTaskInput({...body,...(current.createDirectory&&body.createDirectory?{directory:current.directory,createDirectory:true}:{createDirectory:false}),priority:body.priority??current.priority,originalId:id},fresh.tasks,projects);
         if(task.id!==id)throw requestError(400,'Task ID cannot be changed');
         if(task.model){
-         const models=await oc.models(task.directory);
+         const models=await oc.models(task.createDirectory?workspaceRootForConfig(configPath):task.directory);
          if(!models.some(model=>model.id===task.model.id&&model.providerID===task.model.providerID))throw requestError(400,'Selected model is not available');
         }
         if(task.session){
