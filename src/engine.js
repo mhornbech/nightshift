@@ -41,7 +41,7 @@ export class UnresolvedActivity extends Error {
 }
 export class Nightshift {
  constructor(config,paths,oc=new OpenCode(config.server),clock=()=>Date.now()){
-  this.config=config;this.paths=paths;this.oc=oc;this.clock=clock;this.state=null;this.ready=new Promise(resolve=>{this.markReady=resolve;});this.persistQueue=Promise.resolve();this.stopRequested=false;this.activeEntry=null;this.activeTaskId=null;this.activeCallTaskId=null;this.restartRequests=new Set();this.restartOperations=new Map();this.submittedCalls=new Map();
+  this.config=config;this.paths=paths;this.oc=oc;this.clock=clock;this.state=null;this.ready=new Promise(resolve=>{this.markReady=resolve;});this.persistQueue=Promise.resolve();this.stopRequested=false;this.activeEntry=null;this.activeTaskId=null;this.activeCallTaskId=null;this.restartRequests=new Set();this.restartOperations=new Map();this.submittedCalls=new Map();this.queueWaitMs=0;
  }
  // Absolute run deadline in ms, or Infinity when unset (the default). Reading it fresh each
  // call means a "stop at" change made while a run is active takes effect immediately: the
@@ -218,16 +218,24 @@ export class Nightshift {
  async waitForGlobalIdle(deadline,{allowStop=false}={}){
   const dirs=[...new Set([this.config.supervisor.directory,...this.config.tasks.map(t=>t.directory)])];
   const poll=this.config.pollMs??3000;
-  while(this.clock()<deadline&&(!this.stopRequested||allowStop)){
+  let idleUntil=this.clock()+(this.config.watchdog?.sessionIdleMs??300000);
+  while(!this.stopRequested||allowStop){
+   if(this.clock()>=deadline)throw new BudgetReached('Run budget reached while waiting for OpenCode sessions to become idle');
    if(this.state&&!this.handlingQuestion&&!allowStop){
     for(const task of this.config.tasks.filter(task=>task.session&&!TERMINAL_TASK_STATUSES.has(this.state.tasks[task.id]?.status))){
-     await this.handleInteractions(task,deadline);
+     const start=this.clock();
+     const handled=await this.handleInteractions(task,deadline);
+     if(task.id!==this.activeTaskId)this.queueWaitMs+=Math.max(0,this.clock()-start);
+     if(handled)idleUntil=this.clock()+(this.config.watchdog?.sessionIdleMs??300000);
     }
    }
-   const statuses=await Promise.all(dirs.map(directory=>this.oc.status(directory)));
-   const busy=statuses.flatMap((status,index)=>Object.entries(status??{})
+   const sampleStart=this.clock();
+   let statuses;
+   try{statuses=await Promise.all(dirs.map(directory=>this.oc.status(directory)));}
+   catch(error){throw new UnresolvedActivity(`Cannot determine OpenCode activity: ${error.message}`);}
+   const busy=statuses.flatMap(status=>Object.entries(status??{})
     .filter(([,value])=>['busy','retry'].includes(value?.type??value?.status))
-    .map(([id])=>({id,directory:dirs[index]})));
+    .map(([id])=>id));
    if(!busy.length){
     for(const task of this.config.tasks){
      const state=this.state.tasks[task.id];
@@ -236,8 +244,9 @@ export class Nightshift {
     await this.assertGloballyIdle();
     return;
    }
+   this.queueWaitMs+=Math.max(0,this.clock()-sampleStart);
    for(const task of this.config.tasks){
-    if(busy.some(item=>item.id===task.session)&&!TERMINAL_TASK_STATUSES.has(this.state.tasks[task.id]?.status)){
+    if(busy.includes(task.session)&&!TERMINAL_TASK_STATUSES.has(this.state.tasks[task.id]?.status)){
      const state=this.state.tasks[task.id]??{status:'pending',iterations:0,elapsedMs:0,recoveries:0};
      this.state.tasks[task.id]=state;
      if(state.status!=='waiting_for_session'){
@@ -248,10 +257,12 @@ export class Nightshift {
      }
     }
    }
-   await sleep(Math.min(poll,Math.max(1,deadline-this.clock())));
+   if(this.clock()>=idleUntil)throw new UnresolvedActivity('OpenCode sessions did not become idle within watchdog.sessionIdleMs; external sessions were not interrupted',[...new Set(busy)]);
+   const pauseStart=this.clock();
+   await sleep(Math.min(poll,Math.max(1,Math.min(deadline,idleUntil)-this.clock())));
+   this.queueWaitMs+=Math.max(0,this.clock()-pauseStart);
   }
-  if(this.stopRequested&&!allowStop)throw new StopRequested('Stopped by user');
-  throw Error('Run budget reached while waiting for OpenCode sessions to become idle');
+  throw new StopRequested('Stopped by user');
  }
  async ensureSupervisorReadOnly(){
   const {session:sessionId,directory}=this.config.supervisor;
@@ -270,6 +281,7 @@ export class Nightshift {
   if(supervisor)await this.ensureSupervisorReadOnly();
   const before=await this.oc.messages(entry.session,entry.directory);
   const known=new Set(before.map(m=>m.info?.id??m.id));
+  if(this.clock()>=deadline)throw new BudgetReached('Time budget reached before sending an OpenCode prompt');
   this.activeEntry=entry;
   this.activeCallTaskId=this.activeTaskId;
   this.assertTaskNotRestarted();
@@ -456,6 +468,7 @@ export class Nightshift {
       event(this.state,'review_limit',{task:t.id,message:x.lastReason});await this.persist();break;
      }
      const start=this.clock();
+     const waitBefore=this.queueWaitMs,iterationsBefore=x.iterations;
      let restarted=false;
      try{
       await prepareTaskDirectory(t,this.paths.config);
@@ -472,7 +485,7 @@ export class Nightshift {
       event(this.state,'worker_complete',{task:t.id});await this.persist();
       const decision=await this.review(t,output,until,x.iterations);
       const minimumMs=(t.minMinutes??0)*60000;
-      const elapsedSoFar=x.elapsedMs+Math.max(0,this.clock()-start);
+      const elapsedSoFar=x.elapsedMs+Math.max(0,this.clock()-start-(this.queueWaitMs-waitBefore));
       if(decision.action==='ACCEPT'&&elapsedSoFar<minimumMs){
        const remaining=Math.ceil((minimumMs-elapsedSoFar)/60000);
        x.lastReason=`Review accepted; continuing within scope to meet the ${t.minMinutes}-minute minimum effort.`;
@@ -488,6 +501,11 @@ export class Nightshift {
       }
       event(this.state,'review',{task:t.id,message:`${decision.action}: ${x.lastReason}`});
      }catch(e){
+      if(e instanceof UnresolvedActivity){
+       x.status=x.iterations===iterationsBefore&&!this.submittedCalls.size?'pending':'needs_human_review';
+       x.lastReason=String(e.message);
+       throw e;
+      }
       if(e instanceof TaskRestartRequested){
        await this.restartOperations.get(t.id);
        this.restartOperations.delete(t.id);
@@ -511,7 +529,14 @@ export class Nightshift {
       await this.reconcileSubmittedCalls();
       this.activeEntry=null;this.activeCallTaskId=null;
      }
-     finally{if(!restarted)x.elapsedMs+=Math.max(0,this.clock()-start);await this.persist();}
+     finally{
+      if(!restarted){
+       const waiting=Math.max(0,this.queueWaitMs-waitBefore);
+       x.queueWaitMs=(x.queueWaitMs??0)+waiting;
+       x.elapsedMs+=Math.max(0,this.clock()-start-waiting);
+      }
+      await this.persist();
+     }
      if(restarted){
       until=t.maxMinutes==null?this.runStopAt():Math.min(this.runStopAt(),this.clock()+t.maxMinutes*60000);
       continue;

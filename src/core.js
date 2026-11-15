@@ -36,7 +36,9 @@ export function validateConfig(c) {
   if (!c.server?.url || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(c.server.url)) throw Error('server.url must be localhost');
   if(c.defaultModel!=null&&(!c.defaultModel.id||typeof c.defaultModel.id!=='string'||!c.defaultModel.providerID||typeof c.defaultModel.providerID!=='string'))throw Error('invalid default model');
   c.stopAt=parseStopAt(c.stopAt);
-  if(c.watchdog?.interruptGraceMs!=null&&(!Number.isFinite(c.watchdog.interruptGraceMs)||c.watchdog.interruptGraceMs<0))throw Error('watchdog.interruptGraceMs must be zero or more');
+  for(const name of ['interruptGraceMs','sessionIdleMs']){
+   if(c.watchdog?.[name]!=null&&(!Number.isFinite(c.watchdog[name])||c.watchdog[name]<0))throw Error(`watchdog.${name} must be zero or more`);
+  }
   const ids = new Set();
   for (const t of c.tasks) {
     if (!t.id || ids.has(t.id) || !t.directory || !t.goal || (t.session!=null&&typeof t.session!=='string')) throw Error('invalid/duplicate task: '+t.id);
@@ -197,7 +199,7 @@ export function report(config,state){
   if(state.blocked)lines.push(`Run blocked: ${state.blocked.message}`,`Unresolved sessions: ${(state.blocked.sessions??[]).join(', ')}`,'');
   for(const t of config.tasks){
     const x=state.tasks[t.id]??{};
-    lines.push(`## ${t.title??t.id}`,`- Project: \`${t.directory}\``,`- OpenCode session: \`${t.session??'created when run starts'}\``,`- Status: **${x.status??'pending'}**`,`- Priority: ${t.priority??100}`,`- Min time: ${t.minMinutes??'—'} min`,`- Max time: ${t.maxMinutes??'run limit'} min`,`- Max review iterations: ${t.maxIterations??'no limit'}`,`- Active elapsed: ${Math.round((x.elapsedMs??0)/60000)} min`,`- Description: ${t.goal}`,`- Last review: ${x.lastReason??'—'}`,'');
+    lines.push(`## ${t.title??t.id}`,`- Project: \`${t.directory}\``,`- OpenCode session: \`${t.session??'created when run starts'}\``,`- Status: **${x.status??'pending'}**`,`- Priority: ${t.priority??100}`,`- Min time: ${t.minMinutes??'—'} min`,`- Max time: ${t.maxMinutes??'run limit'} min`,`- Max review iterations: ${t.maxIterations??'no limit'}`,`- Active elapsed: ${Math.round((x.elapsedMs??0)/60000)} min`,`- Queue wait: ${Math.round((x.queueWaitMs??0)/60000)} min`,`- Description: ${t.goal}`,`- Last review: ${x.lastReason??'—'}`,'');
   }
   lines.push('## Recent events',...state.events.slice(-15).map(x=>`- ${x.at} ${x.type} ${taskTitles.get(x.task)??''} ${x.message??''}`));
   return lines.join('\n')+'\n';

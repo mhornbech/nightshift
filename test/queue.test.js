@@ -142,12 +142,12 @@ test('work still active after its budget settling window is stopped before the n
   if(id!=='a')return false;
   active.a={type:'busy'};reply('a','Partial work');return true;
  }});
- h.config.tasks[0].maxMinutes=0.02;
+ h.config.tasks[0].maxMinutes=0.1;
  await h.ns.run();
  assert.deepEqual(developerPrompts(h),['a','b','c']);
  assert.deepEqual(h.calls.filter(call=>call.type==='abort').map(call=>call.id),['a']);
  assert.equal(h.ns.state.tasks.a.status,'budget_exhausted');
- assert.ok(h.ns.state.tasks.a.elapsedMs>=1200);
+ assert.ok(h.ns.state.tasks.a.elapsedMs>=6000);
  assert.equal(h.ns.state.tasks.c.status,'accepted');
 });
 
@@ -199,4 +199,36 @@ test('pending requests on a failed idle task do not block unrelated work',async 
  assert.deepEqual(developerPrompts(h),['a','b','c']);
  assert.equal(h.ns.state.tasks.a.status,'needs_human_review');
  assert.equal(h.ns.state.tasks.c.status,'accepted');
+});
+
+test('external activity blocks within a finite window without interrupting external sessions',async t=>{
+ const h=await runtimeFixture(t,{watchdog:{sessionIdleMs:1500}});
+ h.active.external={type:'busy'};
+ await assert.rejects(h.ns.run(),/did not become idle/);
+ assert.deepEqual(developerPrompts(h),[]);
+ assert.equal(h.calls.filter(call=>call.type==='abort').length,0);
+ assert.deepEqual(h.ns.state.blocked.sessions,['external']);
+});
+
+test('a task waiting for external activity keeps its effort budget and stays pending',async t=>{
+ const h=await runtimeFixture(t,{watchdog:{busyNoProgressMs:1500,interruptGraceMs:1500,sessionIdleMs:1500},onAbort:async({id,active})=>{delete active[id];active.external={type:'busy'};},onPrompt:async({id,active,reply})=>{
+  if(id!=='a')return false;
+  active.a={type:'busy'};reply('a','Partial work');return true;
+ }});
+ await assert.rejects(h.ns.run(),/did not become idle/);
+ assert.deepEqual(developerPrompts(h),['a']);
+ assert.equal(h.ns.state.tasks.b.status,'pending');
+ assert.equal(h.ns.state.tasks.b.elapsedMs,0);
+ assert.ok(h.ns.state.tasks.b.queueWaitMs>=1500);
+ assert.equal(h.calls.filter(call=>call.type==='abort'&&call.id==='external').length,0);
+});
+
+test('zero idle grace checks actual status but never waits on busy sessions',async t=>{
+ const idle=await runtimeFixture(t,{watchdog:{sessionIdleMs:0}});
+ await idle.ns.run();
+ assert.equal(idle.ns.state.tasks.c.status,'accepted');
+ const busy=await runtimeFixture(t,{watchdog:{sessionIdleMs:0}});
+ busy.active.external={type:'busy'};
+ await assert.rejects(busy.ns.run(),/did not become idle/);
+ assert.deepEqual(developerPrompts(busy),[]);
 });
