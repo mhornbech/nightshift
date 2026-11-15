@@ -211,3 +211,28 @@ test('a resumed lower-priority task waits for tasks ahead of it in the user queu
  assert.deepEqual(h.calls.filter(call=>call.type==='prompt'&&call.id!=='sup').map(call=>call.id),['b','c','a']);
  assert.equal(h.ns.state.tasks.a.status,'accepted');
 });
+
+for(const [limit,expected,turns] of [[2,'accepted',2],[1,'needs_human_review',1]]){
+ test(`VERIFY delegates within the original task and respects Max reviews=${limit}`,async t=>{
+  let requested=false;
+  const h=await runtimeFixture(t,{onPrompt:async({id,text,reply})=>{
+   if(id!=='sup')return false;
+   const context=contextFrom(text);
+   if(context.task.id==='a'&&!requested){
+    requested=true;assert.equal(context.progress.maxReviews,limit);
+    reply(id,JSON.stringify({action:'VERIFY',taskVersion:context.taskVersion,reason:'Need evidence for an edge case',instruction:'Run the approved empty-input check and report its actual exit status.'}));
+    return true;
+   }
+   return false;
+  }});
+  h.config.tasks[0].maxIterations=limit;
+  const original=structuredClone(h.config);
+  await h.ns.run();
+  const work=h.calls.filter(call=>call.type==='prompt'&&call.id==='a');
+  assert.equal(work.length,turns);assert.equal(h.ns.state.tasks.a.iterations,turns);
+  assert.equal(h.ns.state.tasks.a.status,expected);assert.equal(h.ns.state.tasks.c.status,'accepted');
+  if(turns===2)assert.match(work[1].text,/\[Nightshift verification\].*empty-input/);
+  assert.match(h.ns.state.tasks.a.verificationRequest.instruction,/actual exit status/);
+  assert.deepEqual(h.config,original);
+ });
+}

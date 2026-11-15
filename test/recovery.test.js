@@ -9,13 +9,13 @@ import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
 
 const worker=fileURLToPath(new URL('../fixtures/crash-worker.js',import.meta.url));
-async function fixture(t,{resume=false,question=false,idleQuestion=false,permission=false}={}){
+async function fixture(t,{resume=false,verify=false,question=false,idleQuestion=false,permission=false}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-recovery-'));
  const tasks=resume?['a','b','c']:['a'];
  for(const id of [...tasks,'sup'])await fs.mkdir(path.join(root,id));
  const sessions=Object.fromEntries([...tasks,'sup'].map(id=>[id,{id,permissions:[]}])) ,messages={},active={},admissions=[];
  for(const id of [...tasks,'sup'])messages[id]=[];
- let seq=0,parked=false,resumed=false,questionStarted=false,permissionStarted=false;
+ let seq=0,parked=false,resumed=false,questionStarted=false,permissionStarted=false,verificationRequested=false;
  const form={id:'frm_a',sessionID:'a',title:'Choose approach',fields:[{key:'choice',type:'string',required:true,options:[{value:'simple',label:'Simple'}]}],state:{status:'pending'}};
  const permit={id:'per_a',sessionID:'a',action:'shell',resources:['node test.mjs']};
  let pendingForms=[],pendingPermissions=[],formReplies=0,permissionReplies=0,interrupts=0;
@@ -53,6 +53,7 @@ async function fixture(t,{resume=false,question=false,idleQuestion=false,permiss
    if(id==='sup'){
     const context=JSON.parse(input.text.split('CONTEXT:\n')[1]);
     if(input.text.includes('answering a developer question'))output=JSON.stringify({action:'ANSWER',answer:{choice:'simple'},reason:'Use the simplest approved approach'});
+    else if(verify&&!verificationRequested){verificationRequested=true;output=JSON.stringify({action:'VERIFY',taskVersion:context.taskVersion,reason:'Need concrete evidence',instruction:'Run the approved test and report the exit status'});}
     else if(resume&&context.task.id==='a'&&!parked){parked=true;output=JSON.stringify({action:'PARK_TASK',taskVersion:context.taskVersion,reason:'Missing fixture'});}
     else if(resume&&context.task.id==='b'&&!resumed){resumed=true;const target=context.parkedTasks.find(task=>task.id==='a');output=JSON.stringify({action:'RESUME_TASK',taskId:'a',taskVersion:target.taskVersion,reason:'Fixture now available'});}
     else output=JSON.stringify({action:'ACCEPT',reason:'Verified'});
@@ -69,7 +70,7 @@ async function fixture(t,{resume=false,question=false,idleQuestion=false,permiss
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  t.after(()=>new Promise(resolve=>server.close(resolve)));t.after(()=>fs.rm(root,{recursive:true,force:true}));
- const config={server:{url:`http://127.0.0.1:${server.address().port}`},supervisor:{session:'sup',directory:path.join(root,'sup')},pollMs:50,watchdog:{idleGraceMs:1},tasks:tasks.map((id,i)=>({id,session:id,directory:path.join(root,id),goal:'Complete '+id,priority:i,maxMinutes:2,maxIterations:resume?3:1}))};
+ const config={server:{url:`http://127.0.0.1:${server.address().port}`},supervisor:{session:'sup',directory:path.join(root,'sup')},pollMs:50,watchdog:{idleGraceMs:1},tasks:tasks.map((id,i)=>({id,session:id,directory:path.join(root,id),goal:'Complete '+id,priority:i,maxMinutes:2,maxIterations:resume?3:verify?2:1}))};
  const configFile=path.join(root,'config.json'),stateFile=path.join(root,'state.json');
  await fs.writeFile(configFile,JSON.stringify(config));
  await fs.writeFile(stateFile,JSON.stringify({runId:'preserved-run',tasks:{a:{status:'pending',iterations:0,elapsedMs:12000,projectInstructions:[]}},events:[]}));
@@ -146,3 +147,16 @@ for(const [point,options] of [
   if(options.permission)assert.equal(h.counts().permissionReplies,1);
  });
 }
+
+test('an already requested verification is not duplicated after a process crash',async t=>{
+ const h=await fixture(t,{verify:true}),first=h.launch('after_verify_effect');
+ for(let i=0;i<500&&!first.output().out.includes('stoppedAt');i++)await new Promise(resolve=>setTimeout(resolve,10));
+ assert.match(first.output().out,/stoppedAt/,JSON.stringify(first.output()));
+ first.child.kill('SIGKILL');await first.exited;
+ const second=h.launch(),[code]=await second.exited;
+ assert.equal(code,0,JSON.stringify(second.output()));
+ const state=JSON.parse(await fs.readFile(h.stateFile,'utf8'));
+ assert.equal(state.tasks.a.status,'accepted');assert.equal(state.tasks.a.iterations,2);
+ assert.equal(h.admissions.filter(call=>call.id==='a').length,2);
+ assert.equal(state.events.filter(event=>event.action==='VERIFY'&&event.outcome==='applied').length,1);
+});

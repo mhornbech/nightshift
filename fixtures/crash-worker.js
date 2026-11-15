@@ -18,6 +18,7 @@ ns.persist=async()=>{
  if(latest?.submissions.at(-1)?.status==='submitting')await stop('before_native');
  if(latest?.status==='completed'&&latest.key.endsWith(':developer')&&ns.state.tasks[latest.task]?.checkpoint?.stage==='developer')await stop('after_worker_result');
  if(Object.values(ns.state.supervisorActions??{}).some(item=>item.action.action==='RESUME_TASK'))await stop('after_resume_effect');
+ if(Object.values(ns.state.supervisorActions??{}).some(item=>item.action.action==='VERIFY'))await stop('after_verify_effect');
  if(Object.values(ns.state.interactions??{}).some(item=>item.kind==='question'&&item.answer&&item.status==='submitting'&&!item.continuationId))await stop('before_question_reply');
  if(Object.values(ns.state.interactions??{}).some(item=>item.kind==='permission'&&item.status==='submitting'))await stop('before_permission_reply');
 };
