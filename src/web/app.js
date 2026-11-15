@@ -381,6 +381,7 @@ function activityDescription(item,taskTitle){
   case 'question_error':return {title:`Spørgsmålet kunne ikke besvares${task}`,detail:item.message??null};
   case 'question_settled_externally':return {title:`Spørgsmålet blev besvaret andetsteds${task}`,detail:item.message??null};
   case 'run_blocked':return {title:'Kørslen er blokeret',detail:item.message??null};
+  case 'run_budget_exhausted':return {title:'Kørslens tidsgrænse er nået',detail:item.message??null};
   case 'task_recovering':return {title:`Afstemmer task efter processtop${task}`,detail:item.phase??null};
   case 'task_resumed':return {title:`Task genoptaget${task}`,detail:null};
   case 'native_call_recovered':return {title:`Native arbejde genfundet${task}`,detail:item.session??null};

@@ -658,7 +658,7 @@ export class Nightshift {
      await this.reconcileSubmittedCalls();
      if(state&&!TERMINAL_TASK_STATUSES.has(state.status)){
       state.status=this.clock()>=deadline?'budget_exhausted':'needs_human_review';
-      state.lastReason=record.error??'Saved native action was interrupted or its approved task changed; original work is preserved.';
+      state.lastReason=this.clock()>=deadline?'The original deadline elapsed while the runtime was unavailable; native work is preserved and no extra budget was granted.':record.error??'Saved native action was interrupted or its approved task changed; original work is preserved.';
      }
      continue;
     }
@@ -708,7 +708,7 @@ export class Nightshift {
     this.restartOperations.delete(t.id);
     this.activeTaskId=t.id;
     if(this.stopRequested)break;
-    if(this.clock()>=this.runStopAt())break;
+    if(this.clock()>=this.runStopAt()){event(this.state,'run_budget_exhausted',{message:'Run deadline reached; remaining tasks were not dispatched.'});break;}
     const x=this.state.tasks[t.id]??{status:'pending',iterations:0,elapsedMs:0,recoveries:0};this.state.tasks[t.id]=x;
     delete x.resumeRequested;
     if(this.restartRequests.delete(t.id)){
@@ -717,7 +717,7 @@ export class Nightshift {
     }
     if(TERMINAL_TASK_STATUSES.has(x.status)){delete x.checkpoint;this.activeTaskId=null;continue;}
     let until=x.checkpoint?Math.min(this.runStopAt(),x.checkpoint.deadline??Infinity):t.maxMinutes==null?this.runStopAt():Math.min(this.runStopAt(),this.clock()+t.maxMinutes*60000-x.elapsedMs);
-    if(until<=this.clock()){x.status='budget_exhausted';delete x.checkpoint;await this.persist();this.activeTaskId=null;continue;}
+    if(until<=this.clock()){x.status='budget_exhausted';x.lastReason='Original time budget exhausted before dispatch or review could continue.';delete x.checkpoint;await this.persist();this.activeTaskId=null;continue;}
     while(this.clock()<until){
      if(x.checkpoint?.stage!=='review'&&t.maxIterations!=null&&x.iterations>=t.maxIterations){
       x.status='needs_human_review';x.lastReason=`Maximum of ${t.maxIterations} review iterations reached.`;
@@ -826,6 +826,8 @@ export class Nightshift {
       state.status='pending';state.lastReason='Nightshift stopped while waiting; no prompt was sent.';
      }
     }
+   }else if(error instanceof BudgetReached){
+    event(this.state,'run_budget_exhausted',{message:String(error.message)});
    }else{runError=error;if(error instanceof UnresolvedActivity)this.recordRunBlock(error);}
    if(!(runError instanceof UnresolvedActivity)){
     try{await this.reconcileSubmittedCalls();}

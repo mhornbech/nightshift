@@ -51,6 +51,16 @@ test('an unavailable supervisor remains a run-wide preparation failure',async t=
  assert.ok(h.ns.state.events.some(event=>event.type==='run_failed'));
 });
 
+test('an elapsed run deadline is an expected stop without dispatch or an infrastructure failure',async t=>{
+ const h=await runtimeFixture(t);
+ h.config.stopAt=new Date(0).toISOString();
+ await h.ns.run();
+ assert.deepEqual(developerPrompts(h),[]);
+ assert.ok(h.ns.state.events.some(event=>event.type==='run_budget_exhausted'));
+ assert.ok(!h.ns.state.events.some(event=>event.type==='run_failed'));
+ assert.equal(h.ns.state.blocked,undefined);
+});
+
 
 test('streaming within one message counts as progress and the remaining queue completes',async t=>{
  const h=await runtimeFixture(t,{watchdog:{busyNoProgressMs:1500},onPrompt:async({id,active,reply})=>{
