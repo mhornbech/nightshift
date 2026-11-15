@@ -87,7 +87,7 @@ test('ensure recreates a missing supervisor session and persists the new id',asy
  t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const configPath=path.join(root,'.nightshift','config.json');
  await fs.mkdir(path.dirname(configPath),{recursive:true});
- const existing={supervisor:{session:'stale-session',directory:'.nightshift/supervisor'},tasks:[]};
+ const existing={server:{url:'http://localhost:4096'},supervisor:{session:'stale-session',directory:'.nightshift/supervisor'},tasks:[]};
  await fs.writeFile(configPath,JSON.stringify(existing));
  const created=[];
  const oc={
@@ -118,7 +118,7 @@ test('ensure propagates non-404 session errors without creating a replacement',a
  t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const configPath=path.join(root,'.nightshift','config.json');
  await fs.mkdir(path.dirname(configPath),{recursive:true});
- const existing={supervisor:{session:'stale-session',directory:'.nightshift/supervisor'},tasks:[]};
+ const existing={server:{url:'http://localhost:4096'},supervisor:{session:'stale-session',directory:'.nightshift/supervisor'},tasks:[]};
  await fs.writeFile(configPath,JSON.stringify(existing));
  const networkError=Error('fetch failed');
  let created=0;
@@ -138,7 +138,7 @@ test('ensure creates a supervisor session when the config records none',async t=
  t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const configPath=path.join(root,'.nightshift','config.json');
  await fs.mkdir(path.dirname(configPath),{recursive:true});
- const existing={supervisor:{directory:'.nightshift/supervisor'},tasks:[]};
+ const existing={server:{url:'http://localhost:4096'},supervisor:{directory:'.nightshift/supervisor'},tasks:[]};
  await fs.writeFile(configPath,JSON.stringify(existing));
  const oc={createSession:async(directory,title)=>{
   assert.equal(directory,path.join(root,'.nightshift','supervisor'));

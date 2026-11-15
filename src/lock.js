@@ -21,12 +21,12 @@ async function ownerAlive(owner){
 // The persistent .lease inode is never unlinked. flock serializes acquisition
 // and recovery of the human-readable owner file, including competing starters.
 // stdin EOF releases the lease when the owning Node process crashes or exits.
-export async function acquireLock(file){
+export async function acquireLock(file,{waitMs=0}={}){
  await releasing.get(file);
  await fs.mkdir(path.dirname(file),{recursive:true});
  const owner={...await identity(process.pid),token:randomUUID(),created:new Date().toISOString()};
  const env={...process.env};delete env.NODE_TEST_CONTEXT;
- const child=spawn('flock',['--nonblock','--no-fork',file+'.lease',process.execPath,worker,'--hold-lock',file,JSON.stringify(owner)],{stdio:['pipe','pipe','pipe'],env});
+ const child=spawn('flock',[...(waitMs>0?['--timeout',String(waitMs/1000)]:['--nonblock']),'--no-fork',file+'.lease',process.execPath,worker,'--hold-lock',file,JSON.stringify(owner)],{stdio:['pipe','pipe','pipe'],env});
  let errors='',ready=false;
  child.stderr.setEncoding('utf8').on('data',chunk=>{errors=(errors+chunk).slice(-2000);});
  const ended=new Promise(resolve=>child.once('close',(code,signal)=>resolve({code,signal})));

@@ -327,6 +327,7 @@ test('dashboard reorders tasks and persists matching priorities',async t=>{
 test('missing developer sessions are created on work start and persisted once',async t=>{
  const h=await setup(t);
  h.config.tasks[0].session=null;
+ const saved=JSON.parse(await fs.readFile(h.configPath,'utf8'));saved.tasks[0].session=null;await fs.writeFile(h.configPath,JSON.stringify(saved));
  let calls=0;
  const oc={session:async()=>({}),createSession:async(directory,title)=>{
   calls++;assert.equal(directory,h.project);assert.equal(title,'Nightshift: one');
@@ -548,6 +549,7 @@ test('workspace default model is persisted, validated and used only for new sess
  const calls=[];
  const override={id:'override',providerID:'other'};
  h.config.tasks.push({id:'default',directory:h.project,goal:'Default model',session:null},{id:'override',directory:h.project,goal:'Explicit model',model:override,session:null});
+ const saved=JSON.parse(await fs.readFile(h.configPath,'utf8'));saved.tasks=h.config.tasks;await fs.writeFile(h.configPath,JSON.stringify(saved));
  await dispatchSessions(h.config,h.configPath,{
   session:async()=>({}),
   models:async()=>[model,override],

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {acquireLock} from './safety.js';
+import {updateConfig,configConflict} from './config-store.js';
 
 export function defaultConfig(){
  return {
@@ -15,15 +16,6 @@ export function defaultConfig(){
 
 const SUPERVISOR_TITLE='Nightshift Supervisor';
 
-async function writeConfigFile(configPath,config){
- const temporary=`${configPath}.${process.pid}.tmp`;
- try{
-  await fs.writeFile(temporary,JSON.stringify(config,null,2)+'\n',{mode:0o600,flag:'wx'});
-  await fs.rename(temporary,configPath);
- }finally{
-  await fs.rm(temporary,{force:true});
- }
-}
 
 function isSessionMissing(error){
  return error?.status===404||/HTTP 404/.test(String(error?.message??''));
@@ -40,8 +32,7 @@ export async function initializeConfig(configPath,workspaceRoot,oc){
   const supervisorDirectory=path.resolve(workspaceRoot,config.supervisor.directory);
   await fs.mkdir(supervisorDirectory,{recursive:true,mode:0o700});
   config.supervisor.session=(await oc.createSession(supervisorDirectory,SUPERVISOR_TITLE)).id;
-  await writeConfigFile(configPath,config);
-  return config;
+  return await updateConfig(configPath,current=>current??config,{allowMissing:true});
  }finally{
   await unlock();
  }
@@ -62,9 +53,12 @@ export async function ensureSupervisorSession({config,configPath,workspaceRoot,o
   }
   await fs.mkdir(directory,{recursive:true,mode:0o700});
   config.supervisor={...supervisor,session:(await oc.createSession(directory,SUPERVISOR_TITLE)).id};
-  const current=JSON.parse(await fs.readFile(configPath,'utf8'));
-  current.supervisor={...config.supervisor};
-  await writeConfigFile(configPath,current);
+  await updateConfig(configPath,current=>{
+   if((current.supervisor?.session??null)!==(supervisor?.session??null))throw configConflict('Supervisor assignment changed during session preparation');
+   if(path.resolve(workspaceRoot,current.supervisor?.directory??'.nightshift/supervisor')!==directory)throw configConflict('Supervisor directory changed during session preparation');
+   current.supervisor??={directory:'.nightshift/supervisor'};
+   current.supervisor.session=config.supervisor.session;
+  });
   return {created:true,session:config.supervisor.session};
  }finally{
   await unlock();

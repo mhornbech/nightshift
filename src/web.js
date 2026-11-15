@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import {resetTaskProgress} from './task-state.js';
+import {updateConfig,mergeDashboardConfig} from './config-store.js';
 import path from 'node:path';
 import {execFile,spawn} from 'node:child_process';
 import {createServer} from 'node:http';
@@ -46,22 +47,10 @@ async function listProjects(root,config){
   .sort((a,b)=>a.name.localeCompare(b.name));
 }
 
-async function persistConfig(configPath,config){
- const current=JSON.parse(await fs.readFile(configPath,'utf8'));
- const workspaceRoot=workspaceRootForConfig(configPath);
- current.defaultModel=config.defaultModel??null;
-  if(config.stopAt!==undefined)current.stopAt=config.stopAt??null;
- current.tasks=config.tasks.map(task=>({...task,directory:path.relative(workspaceRoot,task.directory)||'.'}));
- delete current.projectsRoot;
- const normalized={
-  ...current,
-  supervisor:{...current.supervisor,directory:path.resolve(workspaceRoot,current.supervisor.directory)},
-  tasks:config.tasks
- };
- validateConfig(normalized);
- const temporary=`${configPath}.${process.pid}.tmp`;
- await fs.writeFile(temporary,JSON.stringify(current,null,2),{mode:0o600});
- await fs.rename(temporary,configPath);
+async function persistConfig(configPath,config,base){
+ const root=workspaceRootForConfig(configPath);
+ const saved=await updateConfig(configPath,current=>mergeDashboardConfig(current,base,config,root));
+ return resolveConfigPaths(saved,root);
 }
 
 function folderName(title){
@@ -335,10 +324,10 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
         try{stopAt=parseStopAt(body.stopAt);}catch(error){throw requestError(400,error.message);}
         next.stopAt=stopAt;
        }
-       config.defaultModel=next.defaultModel;config.stopAt=next.stopAt;
-       await persistConfig(configPath,next);
+       const committed=await persistConfig(configPath,next,fresh);
+       config.defaultModel=committed.defaultModel;config.stopAt=committed.stopAt;
        if(runtime.running){await queueTaskEdit(paths,null,'sync');runChild?.kill('SIGUSR1');}
-       respond(200,{defaultModel:next.defaultModel,stopAt:next.stopAt});return;
+       respond(200,{defaultModel:config.defaultModel,stopAt:config.stopAt});return;
      }finally{await unlock();}
     }
     const taskCollection=url.pathname==='/api/tasks';
@@ -422,18 +411,18 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
       }
       const nextConfig=validateConfig({...fresh,tasks:nextTasks});
       if(liveEdit&&(!runChild||!runtime.running||runtime.stopping))throw requestError(409,'Nightshift stopped before the task edit could be applied');
-      await persistConfig(configPath,nextConfig);
-      config.tasks=nextTasks;
+      const committed=await persistConfig(configPath,nextConfig,fresh);
+      config.tasks=committed.tasks;
       if(liveEdit){
        await queueTaskEdit(paths,affectedId,req.method==='PUT'?'edit':'sync');
        if(!runChild.kill('SIGUSR1'))throw requestError(500,'Task was saved but Nightshift could not be notified to apply it');
-       respond(200,{tasks:fresh.tasks,restarting:false});return;
+       respond(200,{tasks:config.tasks,restarting:false});return;
       }
       const state=await loadState(paths.state);
       if(req.method==='DELETE')delete state.tasks[affectedId];
       else if(req.method==='POST'&&state.runId)state.tasks[affectedId]={status:'pending',iterations:0,elapsedMs:0,recoveries:0};
       if(state.runId){event(state,req.method==='DELETE'?'task_deleted':'task_saved',{task:affectedId});await saveState(paths.state,state);}
-      respond(req.method==='POST'?201:200,{tasks:fresh.tasks,state});return;
+      respond(req.method==='POST'?201:200,{tasks:config.tasks,state});return;
      }finally{if(unlock)await unlock();}
     }
     if(url.pathname==='/api/tasks/reorder'&&req.method==='POST'){
@@ -447,10 +436,10 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
       if(body.order.some(id=>!byId.has(id)))throw requestError(400,'Order must contain each task ID exactly once');
       const tasks=body.order.map((id,index)=>({...byId.get(id),priority:index+1}));
       const nextConfig=validateConfig({...fresh,tasks});
-      await persistConfig(configPath,nextConfig);
-      config.tasks=tasks;
+      const committed=await persistConfig(configPath,nextConfig,fresh);
+      config.tasks=committed.tasks;
       if(runtime.running){await queueTaskEdit(paths,null,'sync');runChild?.kill('SIGUSR1');}
-      respond(200,{tasks:fresh.tasks});return;
+      respond(200,{tasks:config.tasks});return;
      }finally{await unlock();}
     }
     if(url.pathname==='/api/stop'){
