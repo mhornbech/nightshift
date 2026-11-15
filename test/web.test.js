@@ -8,8 +8,14 @@ import {PassThrough} from 'node:stream';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {assignMissingSessions,createDashboardServer,startOpenCodeServer} from '../src/web.js';
+import {createDashboardServer,startOpenCodeServer} from '../src/web.js';
 import {loadState,saveState} from '../src/core.js';
+import {Nightshift} from '../src/engine.js';
+
+async function dispatchSessions(config,configPath,oc){
+ const runtime=new Nightshift(config,{config:configPath},oc);
+ for(const task of config.tasks)await runtime.ensureSession(task);
+}
 
 const cliPath=fileURLToPath(new URL('../src/cli.js',import.meta.url));
 
@@ -326,8 +332,8 @@ test('missing developer sessions are created on work start and persisted once',a
   calls++;assert.equal(directory,h.project);assert.equal(title,'Nightshift: one');
   return {id:'created-worker'};
  }};
- await assignMissingSessions(h.config,h.configPath,oc);
- await assignMissingSessions(h.config,h.configPath,oc);
+ await dispatchSessions(h.config,h.configPath,oc);
+ await dispatchSessions(h.config,h.configPath,oc);
  assert.equal(calls,1);
  assert.equal(h.config.tasks[0].session,'created-worker');
  assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).tasks[0].session,'created-worker');
@@ -515,9 +521,9 @@ test('new-session model selection is validated, persisted and passed only on cre
  const dashboard=await (await fetch(h.origin+'/api/dashboard')).json();
  assert.deepEqual(dashboard.config.tasks.at(-1).model,model);
  const {OpenCode}=await import('../src/core.js');
- await assignMissingSessions(h.config,h.configPath,new OpenCode(h.config.server));
+ await dispatchSessions(h.config,h.configPath,new OpenCode(h.config.server));
  assert.deepEqual(h.sessionStore.get(h.project).at(-1).model,model);
- await assignMissingSessions(h.config,h.configPath,new OpenCode(h.config.server));
+ await dispatchSessions(h.config,h.configPath,new OpenCode(h.config.server));
  assert.equal(h.getCreatedSessions(),1);
  const locked=await post(h.origin,'/api/tasks',{...values,id:'locked',session:'dev-2'});
  assert.equal(locked.status,400);
@@ -542,7 +548,7 @@ test('workspace default model is persisted, validated and used only for new sess
  const calls=[];
  const override={id:'override',providerID:'other'};
  h.config.tasks.push({id:'default',directory:h.project,goal:'Default model',session:null},{id:'override',directory:h.project,goal:'Explicit model',model:override,session:null});
- await assignMissingSessions(h.config,h.configPath,{
+ await dispatchSessions(h.config,h.configPath,{
   session:async()=>({}),
   models:async()=>[model,override],
   createSession:async(directory,title,selected)=>{calls.push(selected);return {id:`new-${calls.length}`};}
@@ -678,7 +684,7 @@ test('new task folders are reserved safely and created only at live session assi
  const config=JSON.parse(await fs.readFile(h.configPath,'utf8'));
  config.tasks=config.tasks.filter(task=>task.id==='new-one').map(task=>({...task,directory:path.join(h.root,task.directory)}));
  const calls=[];
- await assignMissingSessions(config,h.configPath,{
+ await dispatchSessions(config,h.configPath,{
   createSession:async directory=>{assert.equal((await fs.stat(directory)).isDirectory(),true);calls.push(directory);return {id:'new-session'};}
  });
  assert.deepEqual(calls,[path.join(h.root,'cafe-demo')]);
@@ -690,7 +696,7 @@ test('live folder creation refuses a collision or symlink without creating a ses
  const h=await setup(t);
  const target=path.join(h.root,'reserved');
  await fs.symlink(h.project,target);
- await assert.rejects(assignMissingSessions({...h.config,tasks:[{id:'new',title:'Reserved',directory:target,createDirectory:true}]},h.configPath,{
+ await assert.rejects(dispatchSessions({...h.config,tasks:[{id:'new',title:'Reserved',directory:target,createDirectory:true}]},h.configPath,{
   createSession:async()=>assert.fail('must not create a session')
  }),{code:'EEXIST'});
 });
@@ -716,4 +722,31 @@ test('task review limits round-trip through save, dashboard, edit and blank clea
  const app=await (await fetch(h.origin+'/app.js')).text();
  assert.match(app,/\['maxIterations','Max reviews'/);
  assert.match(app,/input.placeholder='Ingen grænse'/);
+});
+
+test('dashboard live start defers developer folders and sessions to engine dispatch',async t=>{
+ let spawned=false;
+ const h=await setup(t,{spawnRun:()=>{
+  spawned=true;
+  const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();
+  child.kill=()=>true;return child;
+ }});
+ const response=await post(h.origin,'/api/tasks',{id:'deferred',title:'Deferred folder',goal:'Build the approved feature',createDirectory:true});
+ assert.equal(response.status,201);
+ const saved=JSON.parse(await fs.readFile(h.configPath,'utf8'));
+ const task=saved.tasks.find(item=>item.id==='deferred');
+ // A collision after save is a task preparation error for the engine, not a
+ // reason for the dashboard to refuse to start the rest of the approved queue.
+ const collision=path.join(h.root,task.directory);
+ await fs.writeFile(collision,'User file');
+ const started=await post(h.origin,'/api/run',{mode:'live',confirm:true});
+ assert.equal(started.status,202,await started.text());
+ assert.equal(spawned,true);
+ // The preview may recreate its missing supervisor; no developer is allocated.
+ assert.equal(h.getCreatedSessions(),1);
+ assert.equal(h.sessionStore.get(h.project).length,2);
+ const current=JSON.parse(await fs.readFile(h.configPath,'utf8')).tasks.find(item=>item.id==='deferred');
+ assert.equal(current.session,null);
+ assert.equal(current.createDirectory,true);
+ assert.equal(await fs.readFile(collision,'utf8'),'User file');
 });

@@ -1,4 +1,3 @@
-import {prepareTaskDirectory} from './task-directory.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {execFile,spawn} from 'node:child_process';
@@ -77,25 +76,6 @@ async function reserveTaskDirectory(title,root,tasks){
  }
 }
 
-export async function assignMissingSessions(config,configPath,oc,state){
- for(const task of config.tasks){
-  const taskState=state?.tasks?.[task.id];
-  if(['accepted','blocked','budget_exhausted','needs_human_review'].includes(taskState?.status))continue;
-  await prepareTaskDirectory(task,configPath);
-  if(task.session){
-   try{await oc.session(task.session,task.directory);continue;}
-   catch(error){if(error.status!==404&&!/HTTP 404/.test(error.message??''))throw error;}
-  }
-  const model=task.model??config.defaultModel;
-  if(model){
-   const models=await oc.models(task.createDirectory?workspaceRootForConfig(configPath):task.directory);
-   if(!models.some(item=>item.id===model.id&&item.providerID===model.providerID))throw Error(`Selected model is not available for task ${task.id}`);
-  }
-  const created=await oc.createSession(task.directory,`Nightshift: ${task.title??task.id}`,model);
-  task.session=created.id;
-  await persistConfig(configPath,config);
- }
-}
 
 function validateTaskInput(input,existing,projects){
  if(!input||typeof input!=='object')throw requestError(400,'Task body must be an object');
@@ -505,7 +485,6 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
         await ensureSupervisorSession({config:fresh,configPath,workspaceRoot:workspaceRootForConfig(configPath),oc});
         config.supervisor={...config.supervisor,session:fresh.supervisor.session};
         config.tasks=fresh.tasks;
-        await assignMissingSessions(fresh,configPath,oc,state);
        }finally{await unlock();}
       }
       runtime.running=true;runtime.stopping=false;runtime.mode=body.mode;runtime.startedAt=new Date().toISOString();runtime.finishedAt=null;runtime.exitCode=null;runtime.output='';

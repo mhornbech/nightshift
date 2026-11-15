@@ -91,7 +91,12 @@ export class Nightshift {
    catch(error){if(error.status!==404&&!/HTTP 404/.test(error.message??''))throw error;}
   }
   if(!create)return;
-  entry.session=(await this.oc.createSession(entry.directory,entry.id?`Nightshift: ${entry.title??entry.id}`:'Nightshift Supervisor',entry.model??this.config.defaultModel)).id;
+  const model=entry.model??this.config.defaultModel;
+  if(entry.id&&model){
+   const models=await this.oc.models(entry.directory);
+   if(!models.some(item=>item.id===model.id&&item.providerID===model.providerID))throw Error(`Selected model is not available for task ${entry.id}`);
+  }
+  entry.session=(await this.oc.createSession(entry.directory,entry.id?`Nightshift: ${entry.title??entry.id}`:'Nightshift Supervisor',model)).id;
   if(this.paths.config){
    const saved=JSON.parse(await fs.readFile(this.paths.config,'utf8'));
    if(entry.id){const task=saved.tasks.find(task=>task.id===entry.id);if(task)task.session=entry.session;}
