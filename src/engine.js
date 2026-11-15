@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {handleInteractions} from './interactions.js';
 import {prepareTaskDirectory} from './task-directory.js';
 import fs from 'node:fs/promises';
@@ -12,6 +13,13 @@ export function extractAssistant(messages,known){
   const failed=added.find(m=>m.finish==='error'||m.error);
   if(failed)throw Error(`OpenCode assistant request failed: ${failed.error?.message??'unknown assistant error'}`);
   return added.flatMap(m=>(m.parts??m.content??[]).filter(p=>p.type==='text').map(p=>p.text)).join('\n').trim();
+}
+export function progressSignature(messages,known){
+ const recent=messages.filter(message=>!known.has(message.info?.id??message.id));
+ return createHash('sha256').update(JSON.stringify(recent.map(message=>[
+  message.info?.id??message.id,message.parts??message.content,
+  message.info?.time?.completed??message.time?.completed,message.finish,message.error
+ ]))).digest('hex');
 }
 export function parseSupervisor(text){
   const candidate=extractJsonObject(text);
@@ -231,7 +239,7 @@ export class Nightshift {
     const messages=await this.oc.messages(entry.session,entry.directory);
     this.assertTaskNotRestarted();
     const result=extractAssistant(messages,known);
-    const signature=JSON.stringify(messages.map(m=>[m.info?.id??m.id,m.parts?.length??m.content?.length,m.info?.time?.completed??m.time?.completed]));
+    const signature=progressSignature(messages,known);
     if(signature!==lastSignature){lastSignature=signature;lastProgress=this.clock();}
     if(state==='idle'){
       if(firstIdleAt===null)firstIdleAt=this.clock();

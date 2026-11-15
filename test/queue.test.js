@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {progressSignature} from '../src/engine.js';
 import {runtimeFixture} from '../fixtures/opencode-runtime.js';
 
 const developerPrompts=h=>h.calls.filter(call=>call.type==='prompt'&&call.id!=='sup').map(call=>call.id);
@@ -36,4 +37,36 @@ test('an unavailable supervisor remains a run-wide preparation failure',async t=
  await assert.rejects(h.ns.run(),/Supervisor unavailable/);
  assert.deepEqual(developerPrompts(h),[]);
  assert.ok(h.ns.state.events.some(event=>event.type==='run_failed'));
+});
+
+
+test('streaming within one message counts as progress and the remaining queue completes',async t=>{
+ const h=await runtimeFixture(t,{watchdog:{busyNoProgressMs:1500},onPrompt:async({id,active,reply})=>{
+  if(id!=='a')return false;
+  active.a={type:'busy'};reply('a','Starting');return true;
+ }});
+ const messages=h.api.messages;let chunks=0;
+ h.api.messages=async id=>{
+  if(id==='a'&&h.active.a){
+   h.messages.a[0].content[0].text+=' more verified progress';
+   if(++chunks===6)delete h.active.a;
+  }
+  return messages(id);
+ };
+ await h.ns.run();
+ assert.equal(chunks,6);
+ assert.deepEqual(developerPrompts(h),['a','b','c']);
+ assert.equal(h.ns.state.tasks.a.status,'accepted');
+ assert.equal(h.calls.filter(call=>call.type==='abort').length,0);
+});
+
+test('old transcript changes do not mask a stalled current request',()=>{
+ const old={id:'old',type:'assistant',content:[{type:'text',text:'Earlier result'}]};
+ const current={id:'new',type:'assistant',content:[{type:'text',text:'Partial result'}]};
+ const known=new Set(['old']);
+ const before=progressSignature([old,current],known);
+ old.content[0].text+=' unrelated update';
+ assert.equal(progressSignature([old,current],known),before);
+ current.content[0].text+=' current progress';
+ assert.notEqual(progressSignature([old,current],known),before);
 });

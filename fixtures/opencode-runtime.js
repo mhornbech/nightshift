@@ -33,5 +33,5 @@ export async function runtimeFixture(t,{tasks=['a','b','c'],watchdog={},onPrompt
   abort:async id=>{calls.push({type:'abort',id});if(onAbort)await onAbort({id,active,calls});else delete active[id];}
  };
  const ns=new Nightshift(config,{state:path.join(root,'state.json')},api,()=>now);
- return {root,config,calls,active,reply,api,ns,advance:ms=>{now+=ms;}};
+ return {root,config,calls,active,messages,reply,api,ns,advance:ms=>{now+=ms;}};
 }

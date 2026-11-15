@@ -99,3 +99,5 @@ Choose an existing project in the task form to keep working in that project inst
 If the reserved path becomes occupied before starting, Nightshift refuses to reuse it.
 
 Live runs started from either the CLI or dashboard prepare each developer task at dispatch. A missing project or failed developer-session preparation marks that task for review and allows the next task to run. Supervisor preparation remains a run-wide prerequisite. The read-only `check` command still checks all pending projects.
+
+The watchdog observes changes to text, reasoning and tool content in newly observed messages, including streamed updates within an existing message part. Changes to pre-existing transcript messages do not reset its progress timer. This is a polling heuristic, not a native event or completion guarantee.
