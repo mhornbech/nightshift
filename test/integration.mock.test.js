@@ -34,7 +34,7 @@ async function setup(t,behavior){
    if(id==='sup')supPermissions=JSON.parse(body).permissions;
    return send({data:{}});
   }
-  if(['permission','form'].includes(parts[3])&&req.method==='GET')return send({data:[]});
+  if(['permission','form','inbox'].includes(parts[3])&&req.method==='GET')return send({data:[]});
   if(parts[3]==='message'&&req.method==='GET')return send({data:messages[id]??[],cursor:{previous:null,next:null}});
   if(parts[3]==='prompt'&&req.method==='POST'){
    const data=JSON.parse(body);calls.push({id,text:data.text,tools:data.tools,path:url.pathname,method:req.method});

@@ -23,6 +23,7 @@ async function setup(t){
  };
  h.api.message=async(_session,_directory,id)=>{if(!native.has(id))throw Object.assign(Error('Not found'),{status:404});return native.get(id);};
  h.api.inbox=async()=>queued;
+ h.api.messagesAfter=async()=>[];
  h.api.wakeInput=async()=>{wakes++;};
  const restore=async()=>{
   const ns=new Nightshift(h.config,h.ns.paths,h.api,()=>0);

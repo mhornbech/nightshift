@@ -26,6 +26,8 @@ export async function submitJournaled(ns,entry,text,record,{replay=false}={}){
   catch(error){if(error.status!==404)throw error;}
   if(delivered){
    if(delivered.type!=='user'||delivered.text!==submission.text||delivered.metadata?.nightshiftAction!==record.id)throw Error('Native prompt identity does not match the saved action');
+   const history=await ns.oc.messagesAfter(entry.session,entry.directory,submission.id);
+   if(history.some(message=>message.type==='user'))throw Error('External input followed the saved prompt; refusing ambiguous recovery');
    submission.status='delivered';record.status='accepted';await ns.persist();return;
   }
   const inbox=await ns.oc.inbox(entry.session,entry.directory);

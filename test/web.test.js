@@ -282,11 +282,11 @@ test('restarting an active task requires an explicit endpoint and signals the en
 
 test('restarting a non-pending task while idle resets its progress explicitly',async t=>{
  const h=await setup(t);
- await saveState(h.paths.state,{runId:'existing',startedAt:'2026-01-01T00:00:00.000Z',tasks:{one:{status:'accepted',iterations:3,elapsedMs:90000,recoveries:2,nextInstruction:'old',lastReason:'Done'}},events:[]});
+ await saveState(h.paths.state,{runId:'existing',startedAt:'2026-01-01T00:00:00.000Z',tasks:{one:{status:'accepted',iterations:3,elapsedMs:90000,recoveries:2,resumeAttempts:2,nextInstruction:'old',lastReason:'Done',checkpoint:{stage:'review'},projectInstructions:[],internalPlan:{text:'old'},parked:{reason:'old'}}},events:[]});
  const response=await post(h.origin,'/api/tasks/one/restart');
  assert.equal(response.status,200,await response.clone().text());
  const state=(await response.json()).state;
- assert.deepEqual(state.tasks.one,{status:'pending',iterations:0,elapsedMs:0,recoveries:0,nextInstruction:null,lastReason:'Restart requested by the user.'});
+ assert.deepEqual(state.tasks.one,{status:'pending',iterations:0,elapsedMs:0,recoveries:0,resumeAttempts:0,nextInstruction:null,lastReason:'Restart requested by the user.'});
  assert.equal(state.events.at(-1).type,'task_restarted');
  const duplicate=await post(h.origin,'/api/tasks/one/restart');
  assert.equal(duplicate.status,409);

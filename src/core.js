@@ -151,6 +151,7 @@ export class OpenCode {
     return response.data;
   }
   wakeInput(id,dir,messageID){return this.req('PATCH',`/api/session/${encodeURIComponent(id)}/inbox/${encodeURIComponent(messageID)}`,dir,{delivery:'steer'});}
+  cancelInput(id,dir,messageID){return this.req('DELETE',`/api/session/${encodeURIComponent(id)}/inbox/${encodeURIComponent(messageID)}`,dir);}
   async messagesAfter(id,dir,messageID){
     let cursor=null;const collected=[],seen=new Set();
     while(true){

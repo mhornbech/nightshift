@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import {resetTaskProgress} from './task-state.js';
 import path from 'node:path';
 import {execFile,spawn} from 'node:child_process';
 import {createServer} from 'node:http';
@@ -361,7 +362,7 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
        respond(202,{restarting:true});return;
       }
       const current=state.tasks[id];
-      state.tasks[id]={...current,status:'pending',iterations:0,elapsedMs:0,recoveries:0,nextInstruction:null,lastReason:'Restart requested by the user.'};
+      state.tasks[id]=resetTaskProgress({...current});
       event(state,'task_restarted',{task:id});
       await saveState(paths.state,state);
       respond(200,{restarting:false,state});return;
