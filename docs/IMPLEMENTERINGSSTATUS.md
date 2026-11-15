@@ -25,10 +25,10 @@ Aktivitetsroutens kontrakt beskriver kun foreground Session drains. Kontrollen d
 
 Ejerskab af afsendte prompts spores i den aktuelle proces. En holdbar handlingjournal, automatisk genoptagelse efter processtop og crash-sikker afstemning er fortsat udestående. Ændringerne er committed i kildekoden; ingen release eller installation er foretaget.
 
-## Afklaring før videre generationsstyring
+## Afklaret ansvar for subagents
 
-Den nuværende regel kræver højst én genererende OpenCode-session, inklusive supervisor og developer. Brugerens begrundelse er begrænset modelkapacitet. Reglen er ikke lempet i denne leverance.
+Brugeren har afklaret, at OpenCode selv må styre sine subagents; dette skal supervisoren ikke håndtere. Nightshift sekventerer developerens hovedforløb og supervisoren efter native foreground-status og bevarer kontrollen over andet eksternt forgrundsarbejde. Der indføres ikke særskilt styring, afbrydelse eller kapacitetskontrol af child agents.
 
-Der skal vælges mellem at bevare dette krav for alle child sessions og finde en dokumenterbar håndhævelse, eller at tillade OpenCodes egne subagents og lade Nightshift sekventere developerens hovedforløb og supervisoren. Sidstnævnte kræver fortsat afklaring af, hvornår child-arbejde er afsluttet; en idle forældresession er ikke i sig selv dokumentation. Ingen af valgene skal binde produktet til bestemt hardware eller provider.
+Dette erstatter det tidligere krav om kun én generation inklusive alle child sessions. Det er en ansvarsafgrænsning, ikke dokumentation for at baggrunds-subagents er inaktive. Produktet bindes fortsat ikke til bestemt hardware eller provider.
 
-Derefter fortsætter planen med afgrænsede supervisorhandlinger og holdbar genoptagelse. Prioritet 1 afsluttes først efter den resterende native validering, herunder child-/tool-/kompakteringsaktivitet og supervisorens faktiske værktøjsbegrænsning.
+Planen fortsætter med afgrænsede supervisorhandlinger og holdbar genoptagelse. Prioritet 1 afsluttes først efter den resterende native validering af hovedforløb, tool-/kompakteringsaktivitet og supervisorens faktiske værktøjsbegrænsning.

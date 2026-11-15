@@ -2,7 +2,7 @@
 
 Vurderet 15. november 2026 mod commit `a802e51` og revideret efter brugerens fem afklaringer. Planen beskriver kommende udvikling; den ændrer ikke applikationens runtime og opretter ingen Nightshift-tasks.
 
-Implementering er påbegyndt i afgrænsede commits. Se [implementeringsstatus](IMPLEMENTERINGSSTATUS.md) for leverede ændringer, testgrundlag og den udestående afklaring af samtidighed. Prioritet 1 er endnu ikke fuldt livevalideret.
+Implementering er påbegyndt i afgrænsede commits. Se [implementeringsstatus](IMPLEMENTERINGSSTATUS.md) for leverede ændringer og testgrundlag. Prioritet 1 er endnu ikke fuldt livevalideret.
 
 **Produktmål og fastlagte beslutninger**
 
@@ -16,7 +16,7 @@ Max reviews er brugerens grænse for antal faglige reviewrunder. Blank betyder i
 
 Nightshift skal være uafhængig af bestemt hardware, model, provider, kontekstlængde og inferensserver. Al modelstyring går fortsat gennem OpenCode. GPU/VRAM eller en bestemt Ollama-konfiguration er ikke forudsætninger for at bruge applikationen eller for at implementere planen. Kapacitetsmålinger kan være valgfri diagnostik og må ikke blive hårde produktbindinger.
 
-Den eksisterende begrænsning til én aktiv generering er ikke ændret i koden. Brugerens begrundelse er primært begrænset modelkapacitet. OpenCode beskriver subagents som child sessions med frisk kontekst; parallelle kald kan øge det samlede hukommelsesbehov hos Ollama. Det er derfor relevant at skelne mellem logisk aktive agentforløb og samtidig modelberegning. Afklaringen af den faktiske adfærd skal ske gennem native OpenCode og valgbare driftsprofiler, uden at binde Nightshift til Ollama eller en bestemt maskine. [OpenCode agents](https://opencode.ai/docs/agents/), [Ollama concurrent requests](https://docs.ollama.com/faq#how-does-ollama-handle-concurrent-requests).
+Brugeren har afklaret, at OpenCode selv må styre sine subagents; dette skal supervisoren ikke håndtere. Nightshift sekventerer developerens hovedforløb og supervisoren ud fra native foreground-status. Nightshift skal ikke opbygge child-agentorkestrering, ressourcebudgettering eller en separat modelkø for subagents. Det giver ingen binding til bestemt hardware, provider eller inferensserver. Native statuskontrol bevares over for andet manuelt/eksternt forgrundsarbejde; den er ikke en serveromfattende lås.
 
 **Arbejdsdeling mellem supervisor og runtime**
 
@@ -67,7 +67,7 @@ Skeln mellem opgaveblokering, opbrugt budget, midlertidig driftsfejl og en reelt
 
 En task, der stadig genererer i OpenCode, frigiver ikke modelressourcer blot ved at få status parkeret. Afstem eller afbryd det berørte forløb kontrolleret, og verificér inaktivitet før næste generation efter den aktuelle samtidighedspolitik. Hvis det ikke kan gøres sikkert, er det en konkret driftsblokering af hele køen; den skal fremgå tydeligt. Supervisorens eget stall skal kunne håndteres af runtime, fordi den ikke kan forventes at kalde et recoveryværktøj, mens den selv hænger.
 
-Max reviews og eventuelle tidsgrænser skal respekteres. Der indføres ikke en skjult ny grænse for nyttige reviewrunder. Stilstand og gentagen manglende fremdrift kræver en særskilt, dokumenteret håndtering. Afklar native child-, tool- og kompakteringsaktivitet med den installerede OpenCode-version, uden at bygge et nyt modelkøsystem eller kræve bestemte hardwareværdier. Verificér samtidig, at supervisorens værktøjsbegrænsning faktisk forhindrer projektændringer; en gemt deny-regel er ikke dokumentation for OS-isolation.
+Max reviews og eventuelle tidsgrænser skal respekteres. Der indføres ikke en skjult ny grænse for nyttige reviewrunder. Stilstand og gentagen manglende fremdrift kræver en særskilt, dokumenteret håndtering. Validér native hovedforløb, tool- og kompakteringsaktivitet med den installerede OpenCode-version. Subagents styres af OpenCode og skal ikke have et særskilt Nightshift-køsystem. Verificér samtidig, at supervisorens værktøjsbegrænsning faktisk forhindrer projektændringer; en gemt deny-regel er ikke dokumentation for OS-isolation.
 
 Færdig når A kan fejle eller parkere, hvorefter uafhængig B og C gennemføres i korrekt rækkefølge; dæk også stall i supervisoren, spørgsmål, fejl ved sessionforberedelse og en generation, som endnu ikke er stoppet. Mål tiden fra fejlen til næste kørbare task, og gennemfør både fejlindsprøjtning og et længere native forløb.
 

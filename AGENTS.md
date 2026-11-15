@@ -6,7 +6,7 @@ Build a small, local-first AI engineering supervisor that takes over the user's 
 ## Hard requirements / decisions
 - Target Linux; machine is powered on continuously.
 - Control OpenCode through its native HTTP API. **Do not add tmux in this iteration.**
-- **At most one actively generating OpenCode session at a time**, including supervisor and developer. Existing idle sessions may remain in history. Never rely on a Nightshift-only lock to prevent manual/external activity; reconcile actual server status.
+- **Nightshift sequences the developer's main session and the supervisor; OpenCode manages its own subagents.** Do not add supervisor/runtime orchestration, resource accounting or a separate generation lock for OpenCode child agents. Existing idle sessions may remain in history. Never rely on a Nightshift-only lock to prevent manual/external activity; reconcile actual foreground server status before Nightshift dispatches work.
 - A supervisor is itself an OpenCode session, operating sequentially with an existing developer session. The supervisor makes technical judgments; deterministic runtime enforces budgets, permissions and state transitions.
 - Use only existing projects. Reuse an existing developer session when assigned; when a task has none, create its developer session only at the user's explicit live-run start. Never create projects automatically. Supervisor session is pre-created in this preview and automatically recreated if it no longer exists.
 - Supervisor has direct read access to approved project files, Git diffs/status, session history and test results. It **must not modify project files**; developer sessions perform edits. Enforce restrictions in tools/OS sandbox, not just prompts.

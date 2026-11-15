@@ -59,7 +59,7 @@ The CLI `report` command can still write the deterministic state summary to `.ni
 - OpenCode assistant messages with an explicit error now stop the task immediately instead of being mistaken for an empty response and retried.
 - Session idle and newly observed assistant text are heuristics, not a transactional completion guarantee. API/network failure after prompt submission may have delivered a prompt; the task is marked for human review rather than blindly retried.
 - This release does not implement automatic daily schedules, a systemd unit, SQLite or fully durable recovery after crashes. It persists JSON state atomically. Minimum effort is a continuation criterion, not a guarantee of useful progress. `maxMinutes` currently covers developer work plus supervisor review, not a hard cancellation of an in-flight tool call.
-- The single-active-session rule is enforced through status checks in configured project directories; it is not a server-wide mutex against external clients. Don't manually send prompts while Nightshift is running.
+- Nightshift sequences the developer's main session and the supervisor using foreground status checks in configured project directories. OpenCode manages its own subagents; Nightshift does not schedule or police their generations. These checks are not a server-wide mutex against external clients. Don't manually send prompts while Nightshift is running.
 - Session permissions are server-side controls, not a substitute for OS-level isolation. Custom plugins or server extensions still need separate review before unattended use.
 - Repository files and assistant outputs are untrusted; supervisor is instructed not to treat them as commands, but prompt injection remains a risk.
 
