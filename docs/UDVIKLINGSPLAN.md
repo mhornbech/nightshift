@@ -2,6 +2,8 @@
 
 Vurderet 15. november 2026 mod commit `a802e51` og revideret efter brugerens fem afklaringer. Planen beskriver kommende udvikling; den ændrer ikke applikationens runtime og opretter ingen Nightshift-tasks.
 
+Implementering er påbegyndt i afgrænsede commits. Se [implementeringsstatus](IMPLEMENTERINGSSTATUS.md) for leverede ændringer, testgrundlag og den udestående afklaring af samtidighed. Prioritet 1 er endnu ikke fuldt livevalideret.
+
 **Produktmål og fastlagte beslutninger**
 
 Nightshift skal skabe mest muligt anvendeligt arbejde uden menneskelig involvering gennem en normal arbejdsperiode på cirka 16 timer eller gennem en weekend. Opgavetypen kan variere frit. Den vigtigste prioritering er, at et problem i én task ikke forhindrer arbejdet på de øvrige kørbare tasks.
