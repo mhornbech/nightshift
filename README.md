@@ -97,3 +97,5 @@ suffixes for names already present or reserved by other tasks. The folder is cre
 only when live work starts; saving a task alone creates no folder or OpenCode session.
 Choose an existing project in the task form to keep working in that project instead.
 If the reserved path becomes occupied before starting, Nightshift refuses to reuse it.
+
+CLI live runs prepare each developer task at dispatch. A missing project or failed developer-session preparation marks that task for review and allows the next task to run. Supervisor preparation remains a run-wide prerequisite. The read-only `check` command still checks all pending projects.

@@ -101,10 +101,10 @@ export class Nightshift {
    await fs.rename(temporary,this.paths.config);
   }
  }
- async preflight({createSessions=false}={}){
+ async preflight({createSessions=false,includeTasks=true}={}){
   const completed=new Set(['accepted','blocked','budget_exhausted','needs_human_review']);
   const tasks=this.config.tasks.filter(task=>!completed.has(this.state?.tasks?.[task.id]?.status));
-  const entries=[this.config.supervisor,...tasks];
+  const entries=[this.config.supervisor,...(includeTasks?tasks:[])];
   for(const s of entries){
    if(createSessions)await prepareTaskDirectory(s,this.paths.config);
    if(!s.createDirectory)await fs.access(s.directory);
@@ -357,7 +357,7 @@ export class Nightshift {
    this.markReady();
    // An unset stopAt means "no limit" (the default); set it only as an explicit run deadline.
    await this.waitForGlobalIdle(this.runStopAt());
-   await this.preflight({createSessions:true});
+   await this.preflight({createSessions:true,includeTasks:false});
    const taskQueue=[...this.config.tasks].sort((a,b)=>(a.priority??100)-(b.priority??100)).map(task=>task.id);
    const queued=new Set(taskQueue);
    const knownTasks=new Set(taskQueue);
@@ -378,7 +378,6 @@ export class Nightshift {
      event(this.state,'task_restarted',{task:t.id});
     }
     if(['accepted','blocked','budget_exhausted','needs_human_review'].includes(x.status)){this.activeTaskId=null;continue;}
-    await this.ensureSession(t);
     let until=t.maxMinutes==null?this.runStopAt():Math.min(this.runStopAt(),this.clock()+t.maxMinutes*60000-x.elapsedMs);
     if(until<=this.clock()){x.status='budget_exhausted';await this.persist();this.activeTaskId=null;continue;}
     while(this.clock()<until){
@@ -389,6 +388,9 @@ export class Nightshift {
      const start=this.clock();
      let restarted=false;
      try{
+      await prepareTaskDirectory(t,this.paths.config);
+      await fs.access(t.directory);
+      await this.ensureSession(t);
       if(!x.projectInstructions){
        if(x.iterations>0)throw Error('Project instruction baseline missing for resumed task; explicit restart required');
        x.projectInstructions=await projectInstructions(t.directory);
