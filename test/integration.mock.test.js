@@ -28,7 +28,7 @@ async function setup(t,behavior){
    assert.equal(id,'sup');supModel=JSON.parse(body).model;return send({},204);
   }
   if(parts[0]!=='api'||parts[1]!=='session')return send({error:'missing'},404);
-  if(parts[2]==='active'&&req.method==='GET')return send({data:active});
+  if(parts[2]==='active'&&req.method==='GET'){behavior.onStatus?.();return send({data:active});}
   if(parts.length===3&&req.method==='GET')return send({data:{id,model:id==='sup'?supModel:null,permissions:id==='sup'?supPermissions:[]}});
   if(parts.length===3&&req.method==='PATCH'){
    if(id==='sup')supPermissions=JSON.parse(body).permissions;
@@ -216,13 +216,14 @@ test('explicit restart aborts active generation and uses saved task details',asy
 });
 
 test('waits for a busy linked session without interrupting it',async t=>{
+ let scheduled=false;
  const h=await setup(t,{
   developer:async()=> 'Finished after the user session became idle',
-  supervisor:async()=>JSON.stringify({action:'ACCEPT',reason:'The change is verified'})
+  supervisor:async()=>JSON.stringify({action:'ACCEPT',reason:'The change is verified'}),
+  onStatus:()=>{if(!scheduled){scheduled=true;setTimeout(()=>h.setActive({}),30);}}
  });
  h.config.pollMs=5;
  h.setActive({dev:{type:'running'}});
- setTimeout(()=>h.setActive({}),30);
  await h.run();
  const state=JSON.parse(await fs.readFile(h.paths.state,'utf8'));
  assert.equal(state.tasks['fix-calculator'].status,'accepted');

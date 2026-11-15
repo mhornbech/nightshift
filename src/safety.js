@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+export {acquireLock} from './lock.js';
 
 const MAX_READ=24000;
 export async function safeRead(root, relative){
@@ -28,12 +29,6 @@ export function validateReadRequest(x){
   if(!x||typeof x!=='object'||!['READ_FILE','LIST_DIR','GIT_DIFF','SESSION_HISTORY'].includes(x.action))throw Error('Unsupported read action');
   if(['READ_FILE','LIST_DIR'].includes(x.action)&&typeof x.path!=='string')throw Error('path required');
   return x;
-}
-export async function acquireLock(file){
-  await fs.mkdir(path.dirname(file),{recursive:true});
-  const h=await fs.open(file,'wx',0o600).catch(e=>{if(e.code==='EEXIST')throw Error('Lock exists; inspect and remove only after confirming no Nightshift process is running');throw e;});
-  await h.writeFile(JSON.stringify({pid:process.pid,created:new Date().toISOString()}));
-  return async()=>{await h.close();await fs.unlink(file);};
 }
 export function runGit(root,args){
   return new Promise((resolve,reject)=>{
