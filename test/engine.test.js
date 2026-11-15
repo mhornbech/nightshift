@@ -154,6 +154,15 @@ test('preflight refuses any busy session, including unrelated',async()=>{
  const n=new Nightshift(config,{state:'/tmp/a',report:'/tmp/b'},fake);
  await assert.rejects(n.assertGloballyIdle(),/other/);
 });
+
+test('supervisor validation refuses additional tool grants alongside a wildcard deny',async()=>{
+ const model={id:'model',providerID:'provider'};
+ const ns=new Nightshift({...config,defaultModel:model},{},{
+  setModel:async()=>{},setPermissions:async()=>{},
+  session:async()=>({model,permissions:[{action:'*',resource:'*',effect:'deny'},{action:'shell',resource:'*',effect:'allow'}]})
+ });
+ await assert.rejects(ns.ensureSupervisorReadOnly(),/deny-all tool permissions exclusively/);
+});
 test('read requests are constrained to task directory',async()=>assert.throws(()=>validateReadRequest({action:'RUN_SHELL'})));
 
 test('missing sessions are replaced, but ambiguous failures are never retried',async()=>{

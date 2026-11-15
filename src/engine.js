@@ -13,6 +13,7 @@ import {safeRead,safeList,validateReadRequest,evidence,acquireLock} from './safe
 import {OpenCode,parseDecision,extractJsonObject,loadState,saveState,newRunState,event,sleep,workspaceRootForConfig,report as buildReport} from './core.js';
 
 const TERMINAL_TASK_STATUSES=new Set(['accepted','blocked','budget_exhausted','needs_human_review']);
+const supervisorDenied=session=>Array.isArray(session.permissions)&&session.permissions.length===1&&session.permissions[0].action==='*'&&session.permissions[0].resource==='*'&&session.permissions[0].effect==='deny';
 
 export function normalizeStatus(status,id){const x=status?.[id];return x?.type??x?.status??'idle';}
 export function activeSessions(statuses){return statuses.flatMap(s=>Object.entries(s??{}).filter(([,v])=>['busy','retry'].includes(v?.type??v?.status)).map(([id])=>id));}
@@ -357,7 +358,7 @@ export class Nightshift {
   await this.oc.setPermissions(this.config.supervisor.session,this.config.supervisor.directory,permissions);
   const session=await this.oc.session(this.config.supervisor.session,this.config.supervisor.directory);
   if(session.model?.id!==model.id||session.model?.providerID!==model.providerID)throw Error('OpenCode did not persist the supervisor default model');
-  if(!Array.isArray(session.permissions)||!session.permissions.some(p=>p.action==='*'&&p.resource==='*'&&p.effect==='deny'))throw Error('OpenCode did not persist the supervisor deny-all tool permissions');
+  if(!supervisorDenied(session))throw Error('OpenCode did not persist the supervisor deny-all tool permissions exclusively');
  }
  async call(entry,prompt,deadline,options={}){
   const key=options.key??randomUUID();
@@ -383,7 +384,7 @@ export class Nightshift {
    if(native.location?.directory&&path.resolve(native.location.directory)!==path.resolve(entry.directory))throw new UnresolvedActivity('Saved native session moved to another project directory',[entry.session]);
    if(supervisor){
     const session=await this.oc.session(entry.session,entry.directory);
-    if(!session.permissions?.some(rule=>rule.action==='*'&&rule.resource==='*'&&rule.effect==='deny'))throw new UnresolvedActivity('Saved supervisor permissions cannot be verified',[entry.session]);
+    if(!supervisorDenied(session))throw new UnresolvedActivity('Saved supervisor permissions cannot be verified',[entry.session]);
    }
   }else{
    await this.waitForGlobalIdle(deadline,{allowStop});
