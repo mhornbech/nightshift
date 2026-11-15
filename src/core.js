@@ -3,6 +3,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {acquireLock} from './safety.js';
+import {writeJsonAtomic} from './storage.js';
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 export const STOP_AT_RE=/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?)?$/;
@@ -138,7 +139,34 @@ export class OpenCode {
     if(!Array.isArray(response?.data))throw Error('OpenCode returned an invalid session-message response');
     return response.data.reverse();
   }
-  prompt(id,dir,text){return this.req('POST',`/api/session/${encodeURIComponent(id)}/prompt`,dir,{text});}
+  prompt(id,dir,text,options={}){return this.req('POST',`/api/session/${encodeURIComponent(id)}/prompt`,dir,{text,...(options.id?{id:options.id,metadata:options.metadata}:{}),...(options.resume===false?{resume:false}:{})});}
+  async message(id,dir,messageID){
+    const response=await this.req('GET',`/api/session/${encodeURIComponent(id)}/message/${encodeURIComponent(messageID)}`,dir);
+    if(!response?.data?.id)throw Error('OpenCode returned an invalid message response');
+    return response.data;
+  }
+  async inbox(id,dir){
+    const response=await this.req('GET',`/api/session/${encodeURIComponent(id)}/inbox`,dir);
+    if(!Array.isArray(response?.data))throw Error('OpenCode returned an invalid inbox response');
+    return response.data;
+  }
+  wakeInput(id,dir,messageID){return this.req('PATCH',`/api/session/${encodeURIComponent(id)}/inbox/${encodeURIComponent(messageID)}`,dir,{delivery:'steer'});}
+  async messagesAfter(id,dir,messageID){
+    let cursor=null;const collected=[],seen=new Set();
+    while(true){
+      const query=cursor?`cursor=${encodeURIComponent(cursor)}`:'order=desc';
+      const response=await this.req('GET',`/api/session/${encodeURIComponent(id)}/message?limit=100&${query}`,dir);
+      if(!Array.isArray(response?.data))throw Error('OpenCode returned an invalid message page');
+      for(const message of response.data){
+        if(message.id===messageID)return collected.reverse();
+        collected.push(message);
+      }
+      cursor=response.cursor?.next;
+      if(!cursor)throw Error('Journaled prompt is missing from native session history');
+      if(seen.has(cursor))throw Error('OpenCode repeated a message cursor');
+      seen.add(cursor);
+    }
+  }
   setPermissions(id,dir,permissions){return this.req('PATCH',`/api/session/${encodeURIComponent(id)}`,dir,{permissions});}
   async pendingInteractions(id,dir){
     const sessionPath=`/api/session/${encodeURIComponent(id)}`;
@@ -176,7 +204,7 @@ export function gitEvidence(dir){
 }
 export function extractText(messages){return (Array.isArray(messages)?messages:[]).filter(x=>x.info?.role==='assistant').slice(-3).flatMap(x=>(x.parts??[]).filter(p=>p.type==='text').map(p=>p.text)).join('\n').slice(-12000);}
 export async function loadState(file){try{return JSON.parse(await fs.readFile(file,'utf8'));}catch(e){if(e.code==='ENOENT')return {runId:null,startedAt:null,tasks:{},events:[]};throw e;}}
-export async function saveState(file,state){await fs.mkdir(path.dirname(file),{recursive:true});const temp=file+'.'+process.pid+'.tmp';await fs.writeFile(temp,JSON.stringify(state,null,2),{mode:0o600});await fs.rename(temp,file);}
+export async function saveState(file,state){await writeJsonAtomic(file,state);}
 export function event(state,type,data={}){state.events.push({at:new Date().toISOString(),type,...data});state.events=state.events.slice(-500);}
 export function newRunState(){
   const state={runId:randomUUID(),startedAt:new Date().toISOString(),tasks:{},events:[]};

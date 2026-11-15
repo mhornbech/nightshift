@@ -1,9 +1,10 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {handleInteractions} from './interactions.js';
 import {prepareTaskDirectory} from './task-directory.js';
 import fs from 'node:fs/promises';
 import {projectInstructions} from './instructions.js';
 import {taskVersion,validateSupervisorAction} from './supervisor-actions.js';
+import {createCall,submitJournaled} from './journal.js';
 import {safeRead,safeList,validateReadRequest,evidence,acquireLock} from './safety.js';
 import {OpenCode,parseDecision,extractJsonObject,loadState,saveState,newRunState,event,sleep,report as buildReport} from './core.js';
 
@@ -142,14 +143,19 @@ export class Nightshift {
   return activeSessions(await Promise.all(dirs.map(directory=>this.oc.status(directory))));
  }
  async submitPrompt(entry,prompt){
-  // Keep ownership even if the response is lost after OpenCode accepts a prompt.
-  this.submittedCalls.set(entry.session,{session:entry.session,directory:entry.directory,task:this.activeTaskId,interruptRequested:false});
-  return this.oc.prompt(entry.session,entry.directory,prompt);
+  let record=this.currentCall;
+  if(!record||record.session!==entry.session){
+   record=createCall({key:randomUUID(),entry,prompt,known:[],deadline:Infinity,supervisor:false,task:this.activeTaskId,now:this.clock()});
+   (this.state.calls??={})[record.id]=record;
+  }
+  return submitJournaled(this,entry,prompt,record);
  }
  async interruptSession(entry){
   const submitted=this.submittedCalls.get(entry.session);
   if(submitted?.interruptRequested)return;
   if(submitted)submitted.interruptRequested=true;
+  const record=this.state?.calls?.[submitted?.recordId];
+  if(record){record.interruptRequested=true;await this.persist();}
   return this.oc.abort(entry.session,entry.directory);
  }
  async reconcileSubmittedCalls(){
@@ -160,7 +166,11 @@ export class Nightshift {
   try{busy=await this.serverActivity();}
   catch(error){throw new UnresolvedActivity(`Cannot reconcile submitted OpenCode work: ${error.message}`,pending.map(call=>call.session));}
   for(const submitted of pending){
-   if(!busy.includes(submitted.session)){this.submittedCalls.delete(submitted.session);continue;}
+   if(!busy.includes(submitted.session)){
+    this.submittedCalls.delete(submitted.session);
+    const record=this.state.calls?.[submitted.recordId];if(record&&record.status!=='completed')record.status='reconciled';
+    continue;
+   }
    event(this.state,'session_interrupt_requested',{task:submitted.task,session:submitted.session});
    await this.persist();
    try{await this.interruptSession(submitted);}
@@ -177,6 +187,7 @@ export class Nightshift {
    for(const [id,submitted] of this.submittedCalls){
     if(!busy.includes(id)){
      this.submittedCalls.delete(id);
+     const record=this.state.calls?.[submitted.recordId];if(record&&record.status!=='completed')record.status='reconciled';
      event(this.state,'session_interrupted',{task:submitted.task,session:id});
     }
    }
@@ -288,21 +299,55 @@ export class Nightshift {
   if(session.model?.id!==model.id||session.model?.providerID!==model.providerID)throw Error('OpenCode did not persist the supervisor default model');
   if(!Array.isArray(session.permissions)||!session.permissions.some(p=>p.action==='*'&&p.resource==='*'&&p.effect==='deny'))throw Error('OpenCode did not persist the supervisor deny-all tool permissions');
  }
- async call(entry,prompt,deadline,{supervisor=false,allowStop=false}={}){
-  await this.waitForGlobalIdle(deadline,{allowStop});
+ async call(entry,prompt,deadline,options={}){
+  const key=options.key??randomUUID();
+  const record=Object.values(this.state?.calls??{}).find(item=>item.key===key);
+  if(record?.status==='completed')return record.output;
+  if(record&&['failed','reconciled'].includes(record.status))throw Error(record.error??'Saved native call did not complete');
+  const previous=this.currentCall;this.currentCall=record;
+  try{
+   const output=await this.executeCall(entry,prompt,deadline,{...options,key,record});
+   if(this.currentCall){this.currentCall.status='completed';this.currentCall.output=output;this.currentCall.completedAt=this.clock();await this.persist();}
+   return output;
+  }catch(error){
+   if(this.currentCall){this.currentCall.status='failed';this.currentCall.error=String(error.message);await this.persist();}
+   throw error;
+  }finally{this.currentCall=previous;}
+ }
+ async executeCall(entry,prompt,deadline,{supervisor=false,allowStop=false,key,record}={}){
+  if(record){
+   if(entry.session!==record.session||entry.directory!==record.directory)throw new UnresolvedActivity('Saved call belongs to a different native session',[record.session]);
+   const busy=await this.serverActivity();
+   if(busy.some(id=>id!==entry.session))throw new UnresolvedActivity('External activity prevents recovery of saved native work',busy);
+   await this.oc.session(entry.session,entry.directory);
+   if(supervisor){
+    const session=await this.oc.session(entry.session,entry.directory);
+    if(!session.permissions?.some(rule=>rule.action==='*'&&rule.resource==='*'&&rule.effect==='deny'))throw new UnresolvedActivity('Saved supervisor permissions cannot be verified',[entry.session]);
+   }
+  }else{
+   await this.waitForGlobalIdle(deadline,{allowStop});
+  }
   this.assertTaskNotRestarted();
-  await this.ensureSession(entry);
-  if(supervisor)await this.ensureSupervisorReadOnly();
-  const before=await this.oc.messages(entry.session,entry.directory);
-  const known=new Set(before.map(m=>m.info?.id??m.id));
-  if(this.clock()>=deadline)throw new BudgetReached('Time budget reached before sending an OpenCode prompt');
+  if(!record){
+   await this.ensureSession(entry);
+   if(supervisor)await this.ensureSupervisorReadOnly();
+   const before=await this.oc.messages(entry.session,entry.directory);
+   const known=before.map(message=>message.info?.id??message.id);
+   if(this.clock()>=deadline)throw new BudgetReached('Time budget reached before sending an OpenCode prompt');
+   const task=this.config.tasks.find(task=>task.id===this.activeTaskId);
+   record=createCall({key,entry,prompt,known,deadline,supervisor,task:this.activeTaskId,taskVersion:task?taskVersion(task):null,now:this.clock()});
+   (this.state.calls??={})[record.id]=record;this.currentCall=record;
+   await this.persist();
+  }
+  const known=new Set(record.known);
   this.activeEntry=entry;
   this.activeCallTaskId=this.activeTaskId;
   this.assertTaskNotRestarted();
-  await this.submitPrompt(entry,prompt);
+  if(record.submissions.length)await submitJournaled(this,entry,prompt,record,{replay:true});
+  else await this.submitPrompt(entry,prompt);
   this.assertTaskNotRestarted();
   const poll=this.config.pollMs??3000;
-  let firstIdleAt=null,lastProgress=this.clock(),lastSignature='',recovered=0;
+  let firstIdleAt=null,lastProgress=record.lastProgressAt??this.clock(),lastSignature=record.lastSignature??'',recovered=record.recoveries??0;
   const watchdog=this.config.watchdog??{};
   while(this.clock()<deadline&&(!this.stopRequested||allowStop)){
     this.assertTaskNotRestarted();
@@ -320,7 +365,8 @@ export class Nightshift {
     this.assertTaskNotRestarted();
     const result=extractAssistant(messages,known);
     const signature=progressSignature(messages,known);
-    if(signature!==lastSignature){lastSignature=signature;lastProgress=this.clock();}
+    if(signature!==lastSignature){lastSignature=signature;lastProgress=this.clock();record.lastSignature=signature;record.lastProgressAt=lastProgress;}
+    record.observedAt=this.clock();await this.persist();
     if(state==='idle'){
       if(firstIdleAt===null)firstIdleAt=this.clock();
       if(result&&this.clock()-firstIdleAt>=Math.max(1000,watchdog.idleGraceMs??3000)){
@@ -338,7 +384,7 @@ export class Nightshift {
   if(supervisor)await this.ensureSupervisorReadOnly();
         if(this.stopRequested&&!allowStop)throw new StopRequested('Stopped by user');
         await this.submitPrompt(entry,'[Nightshift recovery] Continue the current task. If finished, give a concise completion summary. If blocked, explain why.');
-        recovered++;firstIdleAt=null;
+        recovered++;record.recoveries=recovered;firstIdleAt=null;
         event(this.state,'recovery',{session:entry.session,attempt:recovered});await this.persist();
       }
     }else{

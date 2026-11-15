@@ -49,7 +49,7 @@ async function setup(t,behavior){
     const reply=await behavior.supervisor({turn:supTurns,text:data.text,project});
     messages.sup.push({id:'m'+(++seq),type:'assistant',content:[{type:'text',text:reply}]});
    }else return send({error:'unknown'},404);
-   return send({data:{id:'u'+(++seq)}});
+   return send({data:{id:data.id??'u'+(++seq)}});
   }
   send({error:'not found'},404);
  });
