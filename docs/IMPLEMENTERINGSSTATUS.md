@@ -1,40 +1,47 @@
 # Implementeringsstatus
 
-15. november 2026. Første del af [udviklingsplanen](UDVIKLINGSPLAN.md), med fokus på at en taskfejl ikke koster resten af køen.
+Opdateret 15. november 2026. Arbejdet er holdt inden for punkt 1–3 i [udviklingsplanen](UDVIKLINGSPLAN.md). Se [valideringsrapporten](VALIDERING_2026-11-15.md) for metode, native resultater og begrænsninger.
 
-## Leverede ændringer
+## Hvor vi står
 
-| Commit | Afgrænset ændring |
+| Punkt | Leveret | Resterende begrænsning |
+| --- | --- | --- |
+| 1. Afgræns stop og fortsæt køen | Tasklokale fejl, watchdog, bekræftet interrupt/inbox-afstemning, afgrænset ventetid og synlig blokering ved uafklaret aktivitet. Native developer- og supervisorstop er afprøvet med B/C bagefter. | Ingen rigtig 16-timers- eller weekendkørsel. Statuskontrol er ikke en atomisk serverlås. |
+| 2. Supervisorhandlinger | UPDATE_PLAN, PARK_TASK, RESUME_TASK, VERIFY, fremdriftsstatus og native tool-evidens. Taskversion, scopefelter, budgetter og rækkefølge beskyttes. Native deny-all er afprøvet med positiv kontrol. | VERIFY delegerer til developer; uafhængig udførelse og filrevision hører fortsat til punkt 8. OS-isolation er ikke implementeret. |
+| 3. Holdbar genoptagelse | Journalførte native ID'er, developer-/reviewfaser, gemte resultater, deduplikerede supervisorhandlinger, interaktionsjournaler, proceslåse efter nedbrud og beskyttede samtidige configopdateringer. | Ingen automatisk genstartstjeneste. Aktiv modelgeneration under et OpenCode-nedbrud, maskingenstart og diskfejl er ikke livevalideret. Filerne er ikke én samlet transaktion. |
+
+Alle **168 automatiske tests består**, herunder 12 scenarier med faktiske processtop mod en kontrolleret HTTP-server. Den automatiske suite bruger ingen rigtig model. Separate liveforsøg er gennemført med installeret OpenCode v2.2.5 og `openai/gpt-6-luna` i `~/nightshift-test/validation-20261115`, også med SIGKILL af Nightshift og OpenCode-genstart med ventende inbox-input.
+
+Den centrale kerne til korte praktiske forsøg er implementeret og livevalideret. Det er fortsat en preview; tabellen er ikke en påstand om alle tænkelige nedbrudsscenarier eller langtidsegenskaber.
+
+## Seneste afgrænsede commits
+
+| Commit | Ændring |
 | --- | --- |
-| `0aff73b` | Fejl ved developer-forberedelse tilskrives tasken; næste task får mulighed for at køre. |
-| `cf9760b` | Dashboardet udskyder oprettelse af developer-folder og session til taskens faktiske dispatch. |
-| `07c866c` | Watchdog genkender fremdrift i eksisterende tekst-, reasoning- og tool-dele i aktuelle svar. |
-| `2984bee` | Runtime afstemmer egne fejlede eller udløbne generationer før næste task, også ved mistet kvittering. Uafklaret aktivitet giver en synlig blokering af hele køen. |
-| `ba26521` | Ventetid på anden aktivitet begrænses og registreres særskilt fra taskindsats. Eksternt arbejde afbrydes ikke. |
-| `32f342a` | Fejl og supervisor-stall ved allerede ventende spørgsmål isoleres til den berørte task, når runtime kan afklare aktiviteten. |
-| `6141823` | OpenCode ejer styringen af sine subagents. Nightshift sekventerer developerens hovedforløb og supervisoren. |
-| `feff5bb` | Supervisoren kan gemme en intern arbejdsplan med taskversion. Forældede reviews kasseres ved taskændringer; uvedkommende handlingsfelter afvises. |
-| `9a73b10` | Supervisoren kan parkere sin aktuelle task med begrundelse og bevare forbruget, mens køen fortsætter. |
-| `a73fcca` | Under et andet review kan supervisoren anmode om genoptagelse af en parkeret task inden for dens resterende budget og eksisterende køprioritet. |
+| `c69201e` | Linux-proceslås med ejeridentitet og kontrolleret genvinding efter processtop. |
+| `d784ec6` | Native sessions oprettes med eksplicit location.directory. |
+| `2bdcabb` | Journalførte prompts med stabile native ID'er og synkroniseret statelagring. |
+| `1f8113b` | Genoptagelse af developer-/reviewfaser og allerede udførte supervisorhandlinger efter processtop. |
+| `84f51da` | Native tool-input, output og exitkode bevares i supervisorens historikudtræk. |
+| `f8c6125` | Afstemning af afbrudte spørgsmål, formsvar og permission-grants efter processtop. |
+| `6b775b9` | Samtidige configopdateringer bevarer hinandens ændringer; konflikter på samme felt afvises. |
+| `d6431c8` | Native sessions i forkert projektmappe afvises uden automatisk erstatning. |
+| `821acbf` | VERIFY gennem almindelige developer-cyklusser inden for eksisterende grænser. |
+| `938d623` | Udløbet run-deadline er et forventet budgetstop med tydelig årsag. |
+| `5360f8b` | Supervisoren kræver eksklusiv deny-all; ekstra allow-regler accepteres ikke. |
+| `2c13420` | En fejlet låseoverdragelse efterlader ikke en ejerpost for den levende kalder. |
+| `88f5fb7` | Allerede-steered native inbox-input vækkes med samme optagelses-ID. |
 
-Opgaveindhold og brugerens rækkefølge bevares. `UPDATE_PLAN`, `PARK_TASK` og `RESUME_TASK` udføres gennem et valideret runtimeinterface; de giver ingen native skriveværktøjer til supervisoren. Handlinger og afvisninger logges med taskversion, session og begrundelse. `VERIFY` og afhængighedsstyring er ikke implementeret endnu.
+Tidligere leverancer omfattede tasklokal forberedelse og fejlindkapsling (`0aff73b`, `cf9760b`), streamingdiagnose (`07c866c`), afstemning af fejlede generationer (`2984bee`), særskilt køventetid (`ba26521`), opstartsspørgsmål (`32f342a`), ansvaret for subagents (`6141823`) og de første supervisorhandlinger (`feff5bb`, `9a73b10`, `a73fcca`).
 
-Genoptagelse ændrer ikke native session, projektinstruktionsbaseline, brugt tid eller reviewtæller. Kun tasks parkeret gennem supervisorhandlingen kan genoptages på denne måde. `watchdog.maxTaskResumes` er som udgangspunkt 2 pr. task og kan sættes til 0 for at deaktivere handlingen. Grænsen bevares på tværs af kørsler. Brugerens eksplicitte Genstart nulstiller fortsat forbruget og rydder også den interne plan, parkering og genoptagelsestæller. Der er ikke indført et selvstændigt sweep, der genvurderer parkerede tasks, når der ikke er flere reviews i køen.
+## Brug og afgrænsning
 
-## Verifikation og begrænsninger
+At starte den eksisterende kø igen genoptager gemte checkpoints med samme sessioner, forbrug og reviewtællere. **Genstart** på en task er fortsat en udtrykkelig nulstilling. Slet ikke state eller ejerfiler som en almindelig recoveryprocedure. En uafklaret native handling skal afstemmes først.
 
-Alle 135 automatiske tests består. Forløbstests bruger den rigtige Nightshift-runtime med en simuleret OpenCode-klient og kontrolleret tid. De dækker blandt andet A-fejl efterfulgt af B/C, supervisor-stall, mistede prompt-/interruptkvitteringer, uafklaret aktivitet og streaming over 16 og 64 simulerede timer. De nye handlinger er testet med gemt intern plan, taskændring under review, afvisning af skjulte taskændringer, parkering og genoptagelse med bevaret forbrug samt både højere og lavere prioritet i køen. Det dokumenterer runtimeadfærd i de beskrevne scenarier; det dokumenterer ikke modellernes faglige kvalitet eller virkelig nat-/weekenddrift. De nye supervisorhandlinger er endnu ikke modelvalideret live.
+Kun observeret indsats tæller mod minimumstid. Et uobserveret tidsrum efter processtop logges særskilt, mens den oprindelige absolutte deadline bevares. En genstart giver ikke ekstra tid. `watchdog.maxTaskResumes` er som udgangspunkt 2 pr. task og nulstilles kun ved udtrykkelig taskgenstart.
 
-Installeret OpenCode v2.2.5 blev afprøvet med en separat lokal server og en disponibel, inaktiv native session. Interrupt med `resume=false` blev accepteret og rapporterede `interrupted: false`; aktivitetslisten var tom. Der blev ikke sendt modelprompts. Afbrydelse af en virkelig aktiv model og langtidsdrift kræver stadig native validering.
+OpenCode ejer sine subagents. Nightshift sekventerer developerens hovedforløb og supervisoren og kontrollerer faktisk foreground-status. Det tilføjer ikke child-agentorkestrering eller ressourcebudgettering.
 
-Aktivitetsroutens kontrakt beskriver kun foreground Session drains. Kontrollen dokumenterer derfor ikke fravær af genererende baggrunds-subagents. Der er heller ikke dokumenteret serveromfattende låsning eller OS-isolation af supervisoren.
+Forberedelse af nye mapper og native sessions er fortsat en særskilt grænse: Et nedbrud efter oprettelse, men før konfigurationen er opdateret, kan efterlade en ubrugt mappe eller session og kræve gennemgang. Runtime gætter ikke på ejerskab af kolliderende mapper. Denne grænse er ikke dokumenteret som én transaktion med projektfilerne.
 
-Ejerskab af afsendte prompts spores i den aktuelle proces. En holdbar handlingjournal, automatisk genoptagelse efter processtop og crash-sikker afstemning er fortsat udestående. Ændringerne er committed i kildekoden; ingen release eller installation er foretaget.
-
-## Afklaret ansvar for subagents
-
-Brugeren har afklaret, at OpenCode selv må styre sine subagents; dette skal supervisoren ikke håndtere. Nightshift sekventerer developerens hovedforløb og supervisoren efter native foreground-status og bevarer kontrollen over andet eksternt forgrundsarbejde. Der indføres ikke særskilt styring, afbrydelse eller kapacitetskontrol af child agents.
-
-Dette erstatter det tidligere krav om kun én generation inklusive alle child sessions. Det er en ansvarsafgrænsning, ikke dokumentation for at baggrunds-subagents er inaktive. Produktet bindes fortsat ikke til bestemt hardware eller provider.
-
-Næste større arbejde er holdbar afstemning efter processtop og det resterende supervisorinterface. Prioritet 1 afsluttes først efter den resterende native validering af hovedforløb, tool-/kompakteringsaktivitet og supervisorens faktiske værktøjsbegrænsning.
+Ændringerne er committed i kildekoden. Der er **ikke** bygget eller installeret en ny release. Næste praktiske skridt er repræsentative opgaver i korte forløb og derefter en overvåget nat, så modelkvalitet og menneskeligt efterarbejde kan vurderes.

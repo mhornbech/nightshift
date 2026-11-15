@@ -2,7 +2,7 @@
 
 Vurderet 15. november 2026 mod commit `a802e51` og revideret efter brugerens fem afklaringer. Planen beskriver kommende udvikling; den ændrer ikke applikationens runtime og opretter ingen Nightshift-tasks.
 
-Implementering er påbegyndt i afgrænsede commits. Se [implementeringsstatus](IMPLEMENTERINGSSTATUS.md) for leverede ændringer og testgrundlag. Prioritet 1 er endnu ikke fuldt livevalideret.
+Punkt 1–3 er implementeret i en første kerneleverance og afprøvet med kontrollerede native forløb, processtop og OpenCode-genstart. Se [implementeringsstatus](IMPLEMENTERINGSSTATUS.md) og [valideringsrapport](VALIDERING_2026-11-15.md). Virkelig 16-timers-/weekenddrift og de øvrige anførte grænser er fortsat udestående evidens.
 
 **Produktmål og fastlagte beslutninger**
 
@@ -63,6 +63,8 @@ M og L angiver relativ kompleksitet, ikke kalenderestimater. Store opgaver bør 
 
 **1. Afgræns stop og fortsæt til næste kørbare task**
 
+Leveret kerne: tasklokale fejl, bekræftet interrupt/inbox-afstemning, afgrænset ventetid og synlig blokering ved ukendt aktivitet. Native developer- og supervisorstop er afprøvet med B/C bagefter. Langtidskriteriet nedenfor er endnu ikke dokumenteret med en rigtig arbejdsnat.
+
 Skeln mellem opgaveblokering, opbrugt budget, midlertidig driftsfejl og en reelt uafklaret aktiv generation. Køen skal fortsætte i brugerens rækkefølge efter håndterbare fejl og afsluttede tasks. Ingen enkelt prompt-, tool-, review- eller recoveryfase må kunne efterlade resten af køen i en ubeskrevet, ubegrænset ventetilstand.
 
 En task, der stadig genererer i OpenCode, frigiver ikke modelressourcer blot ved at få status parkeret. Afstem eller afbryd det berørte forløb kontrolleret, og verificér inaktivitet før næste generation efter den aktuelle samtidighedspolitik. Hvis det ikke kan gøres sikkert, er det en konkret driftsblokering af hele køen; den skal fremgå tydeligt. Supervisorens eget stall skal kunne håndteres af runtime, fordi den ikke kan forventes at kalde et recoveryværktøj, mens den selv hænger.
@@ -75,7 +77,7 @@ Kodegrundlag: [watchdog og promptforløb](../src/engine.js#L199), [venten på ak
 
 **2. Afgrænsede styringsværktøjer til supervisoren**
 
-Implementeret del: `UPDATE_PLAN`, `PARK_TASK` og `RESUME_TASK` med taskversionskontrol, logning og bevarelse af forbrug. Genoptagelse kan anmodes under et andet review og følger brugerens eksisterende prioritet. Se [status og begrænsninger](IMPLEMENTERINGSSTATUS.md); afsnittets fulde færdigkriterium er fortsat et udviklingsmål.
+Implementeret: `UPDATE_PLAN`, `PARK_TASK`, `RESUME_TASK` og developer-delegeret `VERIFY` med taskversionskontrol, logning og bevarelse af forbrug. Genoptagelse følger brugerens eksisterende prioritet. Status og native tool-evidens indgår i reviewgrundlaget. Alle fire handlinger er afprøvet med en rigtig model i et kontrolleret protokolforløb. Uafhængig verifikation i punkt 8 er fortsat en senere udbygning.
 
 Eksponér de små handlinger fra mandatet ovenfor gennem et valideret interface. Modellen skal modtage struktureret status og kunne vælge parkering, genoptagelse, verifikation og ændring af intern fremgangsmåde. Koden kontrollerer gyldige tilstandsskift, brugerens grænser og faktisk effekt, så vi undgår mange hårdkodede faglige beslutningsregler.
 
@@ -87,7 +89,7 @@ Kodegrundlag: [eksisterende strukturerede reviewhandlinger](../src/engine.js#L33
 
 **3. Holdbar genoptagelse og afstemning af API-handlinger**
 
-I dag findes atomisk erstatning af JSON-filer og en journal for interactions, men ingen fuld afstemning af runtimefase, developer-/supervisorprompts og native resultater. Efter et nedbrud kan en låsefil blive liggende, og UI-status eksisterer kun i hukommelsen.
+Ved planens start fandtes atomisk erstatning af JSON-filer og en journal for interactions, men ingen fuld afstemning af runtimefase, developer-/supervisorprompts og native resultater. Nu er den varige kerne implementeret med stabile besked-ID'er, fase-checkpoints, interaktionsafstemning, ejeridentitet for proceslåse og beskyttede configopdateringer. De konkrete processtopscenarier og resterende grænser fremgår af [valideringsrapporten](VALIDERING_2026-11-15.md). Dashboardets levetid og automatisk procesgenstart er fortsat punkt 7.
 
 Gem en handlingjournal med stabil identitet, taskversion, session, fase, afsendelsesforsøg, kvittering og observeret resultat. Ved opstart afstemmes journal, historik og serveraktivitet før gentagelse. Verificér installeret API-understøttelse af entydig optagelse; en timeout på et POST betyder ikke, at handlingen ikke blev udført. Læsekald kan få afgrænsede retries, mens uafklarede afsendelser skal undersøges.
 
