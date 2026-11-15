@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import {runtimeFixture} from '../fixtures/opencode-runtime.js';
 import {parseSupervisor} from '../src/engine.js';
 import {taskVersion} from '../src/supervisor-actions.js';
+import {validateConfig} from '../src/core.js';
 
 const contextFrom=text=>JSON.parse(text.split('CONTEXT:\n')[1]);
 
@@ -111,4 +112,102 @@ test('parking rejects stale, foreign and unresolved task actions without changin
  await assert.rejects(h.ns.applySupervisorAction(task,{...action,taskId:'b'}),/unsupported fields/);
  assert.deepEqual(h.ns.state.tasks,original);
  assert.ok(h.ns.state.events.every(event=>event.outcome==='rejected'));
+});
+
+test('a resume request preserves budgets, baseline and native session and follows queue priority',async t=>{
+ let parked=false,resumed=false,baseline,elapsed,iterations;
+ const h=await runtimeFixture(t,{onPrompt:async({id,text,reply})=>{
+  if(id!=='sup')return false;
+  const context=contextFrom(text);
+  if(context.task.id==='a'&&!parked){
+   parked=true;
+   reply(id,JSON.stringify({action:'PARK_TASK',taskVersion:context.taskVersion,reason:'Waiting for a fixture prepared by B'}));
+  }else if(context.task.id==='b'&&!resumed){
+   resumed=true;
+   const task=context.parkedTasks.find(task=>task.id==='a');
+   assert.ok(task);
+   baseline=structuredClone(h.ns.state.tasks.a.projectInstructions);
+   elapsed=h.ns.state.tasks.a.elapsedMs;iterations=h.ns.state.tasks.a.iterations;
+   reply(id,JSON.stringify({action:'RESUME_TASK',taskId:'a',taskVersion:task.taskVersion,reason:'B has prepared the required fixture within its own task'}));
+  }else{
+   if(context.task.id==='a'){
+    assert.deepEqual(h.ns.state.tasks.a.projectInstructions,baseline);
+    assert.ok(h.ns.state.tasks.a.elapsedMs>=elapsed);
+    assert.equal(h.ns.state.tasks.a.iterations,iterations+1);
+   }
+   reply(id,JSON.stringify({action:'ACCEPT',reason:'Verified'}));
+  }
+  return true;
+ }});
+ const original=structuredClone(h.config);
+ await h.ns.run();
+ assert.deepEqual(h.calls.filter(call=>call.type==='prompt'&&call.id!=='sup').map(call=>call.id),['a','b','a','c']);
+ assert.equal(h.ns.state.tasks.a.status,'accepted');
+ assert.equal(h.ns.state.tasks.a.resumeAttempts,1);
+ assert.equal(h.ns.state.tasks.a.parked,undefined);
+ assert.equal(h.ns.state.tasks.a.resumeRequested,undefined);
+ assert.equal(h.ns.state.tasks.b.iterations,1);
+ assert.equal(h.ns.state.tasks.c.status,'accepted');
+ assert.deepEqual(h.config,original);
+ const event=h.ns.state.events.find(event=>event.action==='RESUME_TASK');
+ assert.equal(event.task,'b');assert.equal(event.targetTask,'a');assert.equal(event.outcome,'applied');
+});
+
+test('resume cannot bypass task budgets, deadlines, parking ownership or recovery bounds',async t=>{
+ const h=await runtimeFixture(t);
+ h.ns.activeTaskId='b';
+ const task=h.config.tasks[0];
+ const source=h.config.tasks[1];
+ const initial={status:'blocked',iterations:3,elapsedMs:12000,projectInstructions:[],parked:{reason:'Unavailable input'}};
+ const action={action:'RESUME_TASK',taskId:'a',taskVersion:taskVersion(task),reason:'Input is now available'};
+ for(const [name,change,pattern] of [
+  ['review budget',()=>{task.maxIterations=3;},/Max reviews/],
+  ['time budget',()=>{task.maxMinutes=0.2;},/maximum time/],
+  ['resume budget',()=>{h.ns.state.tasks.a.resumeAttempts=2;},/resume limit/],
+  ['disabled resume',()=>{h.config.watchdog.maxTaskResumes=0;},/resume limit/],
+  ['deadline',()=>{h.config.stopAt=new Date(0).toISOString();},/run deadline/],
+  ['baseline',()=>{delete h.ns.state.tasks.a.projectInstructions;},/baseline/],
+  ['external block',()=>{delete h.ns.state.tasks.a.parked;},/parked by the supervisor/],
+  ['stale version',()=>{task.goal='Changed by user';},/stale/]
+ ]){
+  delete task.maxIterations;delete task.maxMinutes;task.goal='Complete a';
+  delete h.config.stopAt;delete h.config.watchdog.maxTaskResumes;
+  h.ns.state={tasks:{a:structuredClone(initial),b:{status:'running'}},events:[]};
+  change();
+  const before=structuredClone(h.ns.state.tasks);
+  const request=name==='stale version'?action:{...action,taskVersion:taskVersion(task)};
+  await assert.rejects(h.ns.applySupervisorAction(source,request),pattern,name);
+  assert.deepEqual(h.ns.state.tasks,before,name);
+  assert.equal(h.ns.state.events.at(-1).outcome,'rejected');
+ }
+});
+
+test('task resume limits accept zero or nonnegative integers',async t=>{
+ const h=await runtimeFixture(t);
+ for(const value of [undefined,null,0,1,5]){
+  h.config.watchdog.maxTaskResumes=value;
+  assert.doesNotThrow(()=>validateConfig(h.config));
+ }
+ for(const value of [-1,1.5,'2',Infinity]){
+  h.config.watchdog.maxTaskResumes=value;
+  assert.throws(()=>validateConfig(h.config),/maxTaskResumes/);
+ }
+});
+
+test('a resumed lower-priority task waits for tasks ahead of it in the user queue',async t=>{
+ let resumed=false;
+ const h=await runtimeFixture(t,{onPrompt:async({id,text,reply})=>{
+  if(id!=='sup')return false;
+  const context=contextFrom(text);
+  if(context.task.id!=='b'||resumed)return false;
+  resumed=true;
+  const target=context.parkedTasks.find(task=>task.id==='a');
+  reply(id,JSON.stringify({action:'RESUME_TASK',taskId:'a',taskVersion:target.taskVersion,reason:'The missing input is now available'}));
+  return true;
+ }});
+ h.config.tasks[0].priority=3;h.config.tasks[1].priority=1;h.config.tasks[2].priority=2;
+ await fs.writeFile(h.ns.paths.state,JSON.stringify({runId:'existing',tasks:{a:{status:'blocked',iterations:1,elapsedMs:12000,projectInstructions:[],parked:{reason:'Missing input'}}},events:[]}));
+ await h.ns.run();
+ assert.deepEqual(h.calls.filter(call=>call.type==='prompt'&&call.id!=='sup').map(call=>call.id),['b','c','a']);
+ assert.equal(h.ns.state.tasks.a.status,'accepted');
 });

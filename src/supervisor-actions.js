@@ -10,8 +10,8 @@ export function taskVersion(task){
 }
 
 export function validateSupervisorAction(value){
- if(!['UPDATE_PLAN','PARK_TASK'].includes(value?.action))throw Error('Unsupported supervisor action');
- const fields=value.action==='UPDATE_PLAN'?[['reason',4000],['plan',12000]]:[['reason',4000]];
+ if(!['UPDATE_PLAN','PARK_TASK','RESUME_TASK'].includes(value?.action))throw Error('Unsupported supervisor action');
+ const fields=[['reason',4000],...(value.action==='UPDATE_PLAN'?[['plan',12000]]:value.action==='RESUME_TASK'?[['taskId',120]]:[])];
  const allowed=new Set(['action','taskVersion',...fields.map(([key])=>key)]);
  if(Object.keys(value).some(key=>!allowed.has(key)))throw Error('Supervisor action contains unsupported fields');
  if(typeof value.taskVersion!=='string'||! /^[a-f0-9]{64}$/.test(value.taskVersion))throw Error('Supervisor action requires taskVersion from context');

@@ -39,6 +39,7 @@ export function validateConfig(c) {
   for(const name of ['interruptGraceMs','sessionIdleMs']){
    if(c.watchdog?.[name]!=null&&(!Number.isFinite(c.watchdog[name])||c.watchdog[name]<0))throw Error(`watchdog.${name} must be zero or more`);
   }
+  if(c.watchdog?.maxTaskResumes!=null&&(!Number.isSafeInteger(c.watchdog.maxTaskResumes)||c.watchdog.maxTaskResumes<0))throw Error('watchdog.maxTaskResumes must be a non-negative integer');
   const ids = new Set();
   for (const t of c.tasks) {
     if (!t.id || ids.has(t.id) || !t.directory || !t.goal || (t.session!=null&&typeof t.session!=='string')) throw Error('invalid/duplicate task: '+t.id);
