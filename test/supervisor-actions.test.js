@@ -39,9 +39,9 @@ test('plan actions reject hidden task edits and old task versions, logging the r
  const action={action:'UPDATE_PLAN',taskVersion:version,reason:'Continue investigation',plan:'Inspect the existing tests.'};
  const original=structuredClone(h.config),originalState=structuredClone(h.ns.state.tasks);
  for(const field of ['goal','priority','maxMinutes','maxIterations','dependsOn']){
-  await assert.rejects(h.ns.updateInternalPlan(task,{...action,[field]:'unauthorized'}),/unsupported fields/);
+  await assert.rejects(h.ns.applySupervisorAction(task,{...action,[field]:'unauthorized'}),/unsupported fields/);
  }
- await assert.rejects(h.ns.updateInternalPlan(task,{...action,taskVersion:'0'.repeat(64)}),/stale/);
+ await assert.rejects(h.ns.applySupervisorAction(task,{...action,taskVersion:'0'.repeat(64)}),/stale/);
  assert.deepEqual(h.config,original);
  assert.deepEqual(h.ns.state.tasks,originalState);
  assert.equal(h.ns.state.events.length,6);
@@ -71,4 +71,44 @@ test('a task edit during review discards the stale answer and exposes only the c
  assert.equal(h.ns.state.tasks.a.status,'blocked');
  assert.equal(h.ns.state.tasks.a.iterations,1);
  assert.ok(h.ns.state.events.some(event=>event.outcome==='rejected'&&event.taskVersion===old));
+});
+
+test('parking A preserves progress and approval while B and C finish in order',async t=>{
+ const h=await runtimeFixture(t,{onPrompt:async({id,text,reply})=>{
+  if(id!=='sup')return false;
+  const context=contextFrom(text);
+  if(context.task.id!=='a')return false;
+  reply(id,JSON.stringify({action:'PARK_TASK',taskVersion:context.taskVersion,reason:'The required fixture is unavailable; preserved the investigation.'}));
+  return true;
+ }});
+ const original=structuredClone(h.config);
+ await fs.writeFile(h.ns.paths.state,JSON.stringify({runId:'existing',tasks:{a:{status:'pending',iterations:2,elapsedMs:12000,projectInstructions:[]}},events:[]}));
+ await h.ns.run();
+ assert.deepEqual(h.calls.filter(call=>call.type==='prompt'&&call.id!=='sup').map(call=>call.id),['a','b','c']);
+ assert.equal(h.ns.state.tasks.a.status,'blocked');
+ assert.equal(h.ns.state.tasks.a.iterations,3);
+ assert.ok(h.ns.state.tasks.a.elapsedMs>12000);
+ assert.deepEqual(h.ns.state.tasks.a.projectInstructions,[]);
+ assert.match(h.ns.state.tasks.a.parked.reason,/fixture/);
+ assert.equal(h.ns.state.tasks.c.status,'accepted');
+ assert.deepEqual(h.config,original);
+ assert.equal(h.ns.state.events.find(event=>event.action==='PARK_TASK').outcome,'applied');
+});
+
+test('parking rejects stale, foreign and unresolved task actions without changing progress',async t=>{
+ const h=await runtimeFixture(t);
+ const task=h.config.tasks[0];
+ h.ns.state={tasks:{a:{status:'running',iterations:4,elapsedMs:12000}},events:[]};
+ h.ns.activeTaskId='b';
+ const action={action:'PARK_TASK',taskVersion:taskVersion(task),reason:'Blocked by unavailable input'};
+ const original=structuredClone(h.ns.state.tasks);
+ await assert.rejects(h.ns.applySupervisorAction(task,action),/currently running task/);
+ h.ns.activeTaskId='a';
+ h.ns.submittedCalls.set('a',{session:'a'});
+ await assert.rejects(h.ns.applySupervisorAction(task,action),/unresolved/);
+ h.ns.submittedCalls.clear();
+ await assert.rejects(h.ns.applySupervisorAction(task,{...action,taskVersion:'0'.repeat(64)}),/stale/);
+ await assert.rejects(h.ns.applySupervisorAction(task,{...action,taskId:'b'}),/unsupported fields/);
+ assert.deepEqual(h.ns.state.tasks,original);
+ assert.ok(h.ns.state.events.every(event=>event.outcome==='rejected'));
 });
