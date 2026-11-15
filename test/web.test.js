@@ -108,7 +108,7 @@ test('dashboard serves the simplified UI and current task state',async t=>{
  assert.match(app,/Max tid/);
  assert.match(app,/Min tid \(valgfri\)/);
  assert.match(app,/Max tid \(valgfri\)/);
- assert.doesNotMatch(app,/acceptanceLabel|maxIterations|Iterationer udført/);
+ assert.doesNotMatch(app,/acceptanceLabel|Iterationer udført/);
  assert.doesNotMatch(app,/Prioritet/);
  assert.doesNotMatch(html,/name="id"/);
  assert.doesNotMatch(html,/Internt ID/);
@@ -286,7 +286,7 @@ test('restarting a non-pending task while idle resets its progress explicitly',a
  assert.equal(duplicate.status,409);
 });
 
-test('dashboard accepts optional time limits and no iteration or acceptance settings',async t=>{
+test('dashboard defaults to unlimited time and review iterations without separate acceptance settings',async t=>{
  const h=await setup(t);
  const response=await post(h.origin,'/api/tasks',{
   id:'open-ended',title:'Open ended task',directory:h.project,goal:'Describe all relevant expectations here'
@@ -295,7 +295,7 @@ test('dashboard accepts optional time limits and no iteration or acceptance sett
  const task=h.config.tasks.at(-1);
  assert.equal(task.minMinutes,null);
  assert.equal(task.maxMinutes,null);
- assert.equal(Object.hasOwn(task,'maxIterations'),false);
+ assert.equal(task.maxIterations,null);
  assert.equal(Object.hasOwn(task,'acceptance'),false);
  const invalid=await post(h.origin,'/api/tasks',{
   id:'invalid-budget',title:'Invalid budget',directory:h.project,goal:'Invalid budget',minMinutes:10,maxMinutes:5
@@ -693,4 +693,27 @@ test('live folder creation refuses a collision or symlink without creating a ses
  await assert.rejects(assignMissingSessions({...h.config,tasks:[{id:'new',title:'Reserved',directory:target,createDirectory:true}]},h.configPath,{
   createSession:async()=>assert.fail('must not create a session')
  }),{code:'EEXIST'});
+});
+
+test('task review limits round-trip through save, dashboard, edit and blank clearing',async t=>{
+ const h=await setup(t);
+ const body={id:'review-limit',title:'Bound reviews',directory:h.project,goal:'Improve implementation',maxIterations:7};
+ assert.equal((await post(h.origin,'/api/tasks',body)).status,201);
+ let saved=JSON.parse(await fs.readFile(h.configPath,'utf8')).tasks.find(task=>task.id===body.id);
+ assert.equal(saved.maxIterations,7);
+ const dashboard=await (await fetch(h.origin+'/api/dashboard')).json();
+ assert.equal(dashboard.config.tasks.find(task=>task.id===body.id).maxIterations,7);
+ for(const value of [2,'',null]){
+  const response=await fetch(h.origin+'/api/tasks/review-limit',{method:'PUT',headers:{origin:h.origin,'content-type':'application/json'},body:JSON.stringify({...body,maxIterations:value})});
+  assert.equal(response.status,200,await response.text());
+  saved=JSON.parse(await fs.readFile(h.configPath,'utf8')).tasks.find(task=>task.id===body.id);
+  assert.equal(saved.maxIterations,value===2?2:null);
+ }
+ for(const value of [0,-1,1.5,true,{},'invalid']){
+  const response=await post(h.origin,'/api/tasks',{...body,id:'invalid-limit',maxIterations:value});
+  assert.equal(response.status,400,`invalid value: ${JSON.stringify(value)}`);
+ }
+ const app=await (await fetch(h.origin+'/app.js')).text();
+ assert.match(app,/\['maxIterations','Max reviews'/);
+ assert.match(app,/input.placeholder='Ingen grænse'/);
 });

@@ -382,6 +382,10 @@ export class Nightshift {
     let until=t.maxMinutes==null?this.runStopAt():Math.min(this.runStopAt(),this.clock()+t.maxMinutes*60000-x.elapsedMs);
     if(until<=this.clock()){x.status='budget_exhausted';await this.persist();this.activeTaskId=null;continue;}
     while(this.clock()<until){
+     if(t.maxIterations!=null&&x.iterations>=t.maxIterations){
+      x.status='needs_human_review';x.lastReason=`Maximum of ${t.maxIterations} review iterations reached.`;
+      event(this.state,'review_limit',{task:t.id,message:x.lastReason});await this.persist();break;
+     }
      const start=this.clock();
      let restarted=false;
      try{
@@ -407,7 +411,9 @@ export class Nightshift {
        x.status=decision.action==='ACCEPT'?'accepted':decision.action==='BLOCKED'?'blocked':'pending';
        if(decision.action==='REVISE')x.nextInstruction=`[Nightshift review] ${decision.instruction}`;
       }
-      if(x.status==='pending'&&x.iterations>=4)x.status='needs_human_review';
+      if(x.status==='pending'&&t.maxIterations!=null&&x.iterations>=t.maxIterations){
+       x.status='needs_human_review';x.lastReason+=` Maximum of ${t.maxIterations} review iterations reached.`;
+      }
       event(this.state,'review',{task:t.id,message:`${decision.action}: ${x.lastReason}`});
      }catch(e){
       this.activeEntry=null;this.activeCallTaskId=null;

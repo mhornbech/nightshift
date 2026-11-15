@@ -253,11 +253,12 @@ function renderTaskDetails(task,data,refreshDetails=false){
  const limits=element('div','details-limits');
  for(const [name,label,min,value] of [
   ['minMinutes','Min tid (valgfri)',0,draft.minMinutes??''],
-  ['maxMinutes','Max tid (valgfri)',1,draft.maxMinutes??'']
+  ['maxMinutes','Max tid (valgfri)',1,draft.maxMinutes??''],
+  ['maxIterations','Max reviews',1,draft.maxIterations??'']
  ]){
   const field=element('label','details-field',label);
   const input=element('input','details-input');
-  input.name=name;input.type='number';input.min=String(min);input.step='1';input.value=value==null?'':String(value);
+  input.name=name;input.type='number';input.min=String(min);input.step='1';if(name==='maxIterations'){input.placeholder='Ingen grænse';input.title='Blank = ingen grænse for udvikler-/supervisor-gennemgange';}input.value=value==null?'':String(value);
   field.append(input);limits.append(field);
  }
  form.append(limits);
@@ -310,7 +311,7 @@ function renderTaskDetails(task,data,refreshDetails=false){
   actions.append(remove);
  }
  form.append(actions);
- const baseline={title:task.title??task.id,directory:task.directory,createDirectory:task.createDirectory===true,goal:task.goal,minMinutes:task.minMinutes??null,maxMinutes:task.maxMinutes??null,session:task.session??null,model:task.session?null:task.model??null};
+ const baseline={title:task.title??task.id,directory:task.directory,createDirectory:task.createDirectory===true,goal:task.goal,minMinutes:task.minMinutes??null,maxMinutes:task.maxMinutes??null,maxIterations:task.maxIterations??null,session:task.session??null,model:task.session?null:task.model??null};
  const trackDraft=()=>{
   const values=readTaskDraft(form);
   const changed=isNew||JSON.stringify(values)!==JSON.stringify(baseline);
@@ -416,6 +417,7 @@ function readTaskDraft(form){
   goal:form.elements.goal.value,
   minMinutes:form.elements.minMinutes.value===''?null:Number(form.elements.minMinutes.value),
   maxMinutes:form.elements.maxMinutes.value===''?null:Number(form.elements.maxMinutes.value),
+  maxIterations:form.elements.maxIterations.value===''?null:Number(form.elements.maxIterations.value),
   session:form.elements.session.value||null,
   model:!form.elements.session.value&&form.elements.model.value?JSON.parse(form.elements.model.value):null
  };

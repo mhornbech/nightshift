@@ -209,3 +209,36 @@ test('a task added during work runs next and gets a session at dispatch',async t
  assert.equal(ns.config.tasks[1].session,'new-session');
  assert.equal(ns.state.tasks.added.status,'accepted');
 });
+
+test('review iteration config accepts unlimited or positive integers',()=>{
+ for(const value of [undefined,null,1,8]){
+  assert.doesNotThrow(()=>validateConfig({...config,tasks:[{...config.tasks[0],maxIterations:value}]}));
+ }
+ for(const value of [0,-1,1.5,'3','',true,Infinity,Number.MAX_SAFE_INTEGER+1]){
+  assert.throws(()=>validateConfig({...config,tasks:[{...config.tasks[0],maxIterations:value}]}),/maxIterations/);
+ }
+});
+
+test('task review limits default to unlimited, stop unfinished work, and preserve acceptance',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-review-limit-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ for(const [name,limit,acceptAt,expected,turns,resumed] of [
+  ['omitted',undefined,6,'accepted',6,0],
+  ['blank',null,6,'accepted',6,0],
+  ['limited',2,6,'needs_human_review',2,0],
+  ['accepted-at-limit',2,2,'accepted',2,0],
+  ['resumed',2,6,'needs_human_review',0,2]
+ ]){
+  const task={...config.tasks[0],directory:root,maxMinutes:null,maxIterations:limit};
+  const ns=new Nightshift({...config,tasks:[task]},{state:path.join(root,`${name}.json`)},{});
+  ns.waitForGlobalIdle=async()=>{};ns.preflight=async()=>{};ns.ensureSession=async()=>{};
+  let reviews=0,workerCalls=0;
+  ns.call=async()=>{workerCalls++;return 'Work result';};
+  ns.review=async()=>++reviews>=acceptAt?{action:'ACCEPT',reason:'Verified'}:{action:'REVISE',reason:'Needs more work',instruction:'Continue within scope'};
+  if(resumed)await fs.writeFile(ns.paths.state,JSON.stringify({runId:'existing',tasks:{one:{status:'pending',iterations:resumed,elapsedMs:0}},events:[]}));
+  await ns.run();
+  assert.equal(ns.state.tasks.one.status,expected,name);
+  assert.equal(workerCalls,turns,name);
+  if(expected==='needs_human_review')assert.match(ns.state.tasks.one.lastReason,/Maximum of 2 review iterations/);
+ }
+});

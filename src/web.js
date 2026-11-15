@@ -109,6 +109,8 @@ function validateTaskInput(input,existing,projects){
  const goal=String(input.goal??'').trim();
  if(!goal)throw requestError(400,'Task goal is required');
  const priority=Number(input.priority??100);
+ const maxIterations=input.maxIterations==null||typeof input.maxIterations==='string'&&!input.maxIterations.trim()?null:Number(input.maxIterations);
+ if(maxIterations!==null&&(!['number','string'].includes(typeof input.maxIterations)||!Number.isSafeInteger(maxIterations)||maxIterations<1))throw requestError(400,'Maximum review iterations must be a positive integer or blank');
  const minMinutes=input.minMinutes===''||input.minMinutes==null?null:Number(input.minMinutes);
  const maxMinutes=input.maxMinutes===''||input.maxMinutes==null?null:Number(input.maxMinutes);
  if(!Number.isFinite(priority))throw requestError(400,'Priority must be a number');
@@ -121,7 +123,7 @@ function validateTaskInput(input,existing,projects){
  if(model!==null&&(!model||typeof model!=='object'||typeof model.id!=='string'||!model.id||typeof model.providerID!=='string'||!model.providerID||Object.keys(model).some(key=>!['id','providerID'].includes(key))))throw requestError(400,'Invalid model selection');
  if(input.createDirectory&&session)throw requestError(400,'New folders cannot reuse a session');
  if(session&&model)throw requestError(400,'Model is locked to the existing session');
- return {id,title,directory,goal,priority,minMinutes,maxMinutes,session,...(input.createDirectory?{createDirectory:true}:{}),...(model?{model}:{})};
+ return {id,title,directory,goal,priority,minMinutes,maxMinutes,maxIterations,session,...(input.createDirectory?{createDirectory:true}:{}),...(model?{model}:{})};
 }
 
 function authHeaders(password){
@@ -298,7 +300,7 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
      config:{
      stopAt:fresh.stopAt??null,
       defaultModel:fresh.defaultModel??null,
-      tasks:fresh.tasks.map(({id,title,goal,directory,session,model,priority,minMinutes,maxMinutes,createDirectory})=>({id,title:title??id,goal,directory,createDirectory:createDirectory===true,projectPath:path.relative(workspaceRoot,directory)||'.',session,model:model??null,priority:priority??100,minMinutes:minMinutes??null,maxMinutes:maxMinutes??null})),
+      tasks:fresh.tasks.map(({id,title,goal,directory,session,model,priority,minMinutes,maxMinutes,maxIterations,createDirectory})=>({id,title:title??id,goal,directory,createDirectory:createDirectory===true,projectPath:path.relative(workspaceRoot,directory)||'.',session,model:model??null,priority:priority??100,minMinutes:minMinutes??null,maxMinutes:maxMinutes??null,maxIterations:maxIterations??null})),
       supervisor:{session:fresh.supervisor.session,directory:fresh.supervisor.directory}
      },
      projects:projects.map(project=>({...project,relativePath:path.relative(workspaceRoot,project.directory)||'.'})),

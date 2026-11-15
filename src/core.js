@@ -45,6 +45,7 @@ export function validateConfig(c) {
     if (t.session && t.session === c.supervisor.session) throw Error('supervisor and worker sessions must differ');
     if (t.maxMinutes != null && (!Number.isFinite(t.maxMinutes) || t.maxMinutes <= 0)) throw Error('maxMinutes must be positive');
     if (t.minMinutes != null && (!Number.isFinite(t.minMinutes) || t.minMinutes < 0 || (t.maxMinutes != null && t.minMinutes > t.maxMinutes))) throw Error('invalid minMinutes');
+    if(t.maxIterations!=null&&(!Number.isSafeInteger(t.maxIterations)||t.maxIterations<1))throw Error('maxIterations must be a positive integer');
     if (t.priority != null && !Number.isFinite(t.priority)) throw Error('priority must be a number');
   }
   const sessions=c.tasks.map(t=>t.session).filter(Boolean);
@@ -194,7 +195,7 @@ export function report(config,state){
   const lines=['# Nightshift handover',`Generated: ${new Date().toISOString()}`,'',`Supervisor session: \`${config.supervisor.session}\``,`Supervisor directory: \`${config.supervisor.directory}\``,`OpenCode terminal command: ${command}`,''];
   for(const t of config.tasks){
     const x=state.tasks[t.id]??{};
-    lines.push(`## ${t.title??t.id}`,`- Project: \`${t.directory}\``,`- OpenCode session: \`${t.session??'created when run starts'}\``,`- Status: **${x.status??'pending'}**`,`- Priority: ${t.priority??100}`,`- Min time: ${t.minMinutes??'—'} min`,`- Max time: ${t.maxMinutes??'run limit'} min`,`- Active elapsed: ${Math.round((x.elapsedMs??0)/60000)} min`,`- Description: ${t.goal}`,`- Last review: ${x.lastReason??'—'}`,'');
+    lines.push(`## ${t.title??t.id}`,`- Project: \`${t.directory}\``,`- OpenCode session: \`${t.session??'created when run starts'}\``,`- Status: **${x.status??'pending'}**`,`- Priority: ${t.priority??100}`,`- Min time: ${t.minMinutes??'—'} min`,`- Max time: ${t.maxMinutes??'run limit'} min`,`- Max review iterations: ${t.maxIterations??'no limit'}`,`- Active elapsed: ${Math.round((x.elapsedMs??0)/60000)} min`,`- Description: ${t.goal}`,`- Last review: ${x.lastReason??'—'}`,'');
   }
   lines.push('## Recent events',...state.events.slice(-15).map(x=>`- ${x.at} ${x.type} ${taskTitles.get(x.task)??''} ${x.message??''}`));
   return lines.join('\n')+'\n';
