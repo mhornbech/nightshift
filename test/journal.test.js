@@ -47,10 +47,25 @@ test('a queued native input is woken rather than admitted again',async t=>{
  const h=await setup(t);
  await assert.rejects(submitJournaled(h.ns,h.entry,h.record.prompt,h.record));
  const native=h.native.get(h.record.id);h.native.clear();
- h.queued.push({id:native.id,payload:{text:native.text,metadata:native.metadata}});
+ h.queued.push({id:native.id,delivery:'queue',payload:{text:native.text,metadata:native.metadata}});
  const ns=await h.restore(),saved=ns.state.calls[h.record.id];
  await submitJournaled(ns,h.entry,saved.prompt,saved,{replay:true});
  assert.deepEqual(h.counts(),{admissions:1,wakes:1});
+});
+
+test('already-steered inbox input wakes using the same deduplicated prompt ID',async t=>{
+ const h=await setup(t);
+ await assert.rejects(submitJournaled(h.ns,h.entry,h.record.prompt,h.record));
+ const native=h.native.get(h.record.id);h.native.clear();
+ h.queued.push({id:native.id,delivery:'steer',payload:{text:native.text,metadata:native.metadata}});
+ let wakes=0;
+ h.api.prompt=async(_id,_directory,text,options)=>{
+  assert.equal(options.id,native.id);assert.equal(text,native.text);wakes++;
+  return {data:{id:native.id}};
+ };
+ const ns=await h.restore(),record=ns.state.calls[h.record.id];
+ await submitJournaled(ns,h.entry,record.prompt,record,{replay:true});
+ assert.equal(wakes,1);assert.equal(h.counts().wakes,0);assert.equal(record.status,'accepted');
 });
 
 test('recovery rejects an identity collision or other queued work',async t=>{

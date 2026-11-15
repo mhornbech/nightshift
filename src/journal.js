@@ -36,7 +36,14 @@ export async function submitJournaled(ns,entry,text,record,{replay=false,interac
   if(inbox.some(item=>item.id!==submission.id))throw Error('Other queued native work prevents safe prompt reconciliation');
   if(pending){
    if(pending.payload?.text!==submission.text||pending.payload?.metadata?.nightshiftAction!==record.id)throw Error('Native inbox identity does not match the saved action');
-   await ns.oc.wakeInput(entry.session,entry.directory,submission.id);
+   // PATCH only changes a queued item's delivery. v2.2.5 rejects a no-op
+   // steer -> steer transition with 409. Re-admitting the SAME durable ID
+   // wakes an already-steered input without creating another user message.
+   if(pending.delivery==='queue')await ns.oc.wakeInput(entry.session,entry.directory,submission.id);
+   else{
+    const response=await ns.oc.prompt(entry.session,entry.directory,submission.text,{id:submission.id,metadata});
+    if(response?.data?.id&&response.data.id!==submission.id)throw Error('OpenCode acknowledged a different prompt identity');
+   }
    submission.status='accepted';record.status='accepted';await ns.persist();return;
   }
   // v2.2.5 durably deduplicates this ID, including an admission whose ACK was lost.
