@@ -381,6 +381,7 @@ function activityDescription(item,taskTitle){
   case 'question_error':return {title:`Spørgsmålet kunne ikke besvares${task}`,detail:item.message??null};
   case 'question_settled_externally':return {title:`Spørgsmålet blev besvaret andetsteds${task}`,detail:item.message??null};
   case 'run_blocked':return {title:'Kørslen er blokeret',detail:item.message??null};
+  case 'supervisor_action':return {title:`Supervisorhandling ${item.outcome==='rejected'?'afvist':'udført'}${task}`,detail:[item.action,item.message].filter(Boolean).join(': ')};
   case 'session_interrupt_requested':return {title:`Afbryder fejlet session${task}`,detail:item.session??null};
   case 'session_interrupt_uncertain':return {title:`Afbrydelse afventer bekræftelse${task}`,detail:item.message??null};
   case 'session_interrupted':return {title:`Session er stoppet${task}`,detail:item.session??null};
