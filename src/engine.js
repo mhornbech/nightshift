@@ -6,6 +6,7 @@ import {projectInstructions} from './instructions.js';
 import {taskVersion,validateSupervisorAction} from './supervisor-actions.js';
 import {createCall,submitJournaled} from './journal.js';
 import {resetTaskProgress} from './task-state.js';
+import {supervisorHistory} from './session-history.js';
 import {safeRead,safeList,validateReadRequest,evidence,acquireLock} from './safety.js';
 import {OpenCode,parseDecision,extractJsonObject,loadState,saveState,newRunState,event,sleep,report as buildReport} from './core.js';
 
@@ -491,7 +492,7 @@ export class Nightshift {
    case 'GIT_DIFF':return await evidence(task.directory);
    case 'SESSION_HISTORY':{
      const msgs=await this.oc.messages(task.session,task.directory);
-     return {messages:msgs.slice(-12).map(m=>({role:m.info?.role??m.type,text:(m.text??(m.parts??m.content??[]).filter(p=>p.type==='text').map(p=>p.text).join('\n')).slice(0,2500)}))};
+     return {messages:supervisorHistory(msgs)};
    }
   }
  }
