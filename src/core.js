@@ -89,6 +89,7 @@ export function parseDecision(s) {
   return {action:x.action,reason:x.reason,instruction:x.instruction??''};
 }
 export class OpenCode {
+  requiresTurnOutcome=true;
   constructor(server) {this.url=server.url.replace(/\/$/,'');this.password=server.password??process.env.OPENCODE_PASSWORD??process.env.OPENCODE_SERVER_PASSWORD??'';}
   async req(method, endpoint, directory, body, timeout=30000) {
     if(!this.password)this.password=process.env.OPENCODE_PASSWORD??'';

@@ -35,7 +35,7 @@ async function setup(t,behavior){
    return send({data:{}});
   }
   if(['permission','form','inbox'].includes(parts[3])&&req.method==='GET')return send({data:[]});
-  if(parts[3]==='message'&&req.method==='GET')return send({data:messages[id]??[],cursor:{previous:null,next:null}});
+  if(parts[3]==='message'&&req.method==='GET')return send({data:[...(messages[id]??[])].reverse(),cursor:{previous:null,next:null}});
   if(parts[3]==='prompt'&&req.method==='POST'){
    const data=JSON.parse(body);calls.push({id,text:data.text,tools:data.tools,path:url.pathname,method:req.method});
    if(id==='dev'){
@@ -49,6 +49,7 @@ async function setup(t,behavior){
     const reply=await behavior.supervisor({turn:supTurns,text:data.text,project});
     messages.sup.push({id:'m'+(++seq),type:'assistant',content:[{type:'text',text:reply}]});
    }else return send({error:'unknown'},404);
+   messages[id].push({id:'idle'+(++seq),type:'idle',outcome:'succeeded'});
    return send({data:{id:data.id??'u'+(++seq)}});
   }
   send({error:'not found'},404);
@@ -98,7 +99,7 @@ test('Nightshift asks the supervisor for a handover in its native session at run
  const handoverCalls=h.calls.filter(call=>call.id==='sup');
  assert.equal(handoverCalls.length,2);
  assert.ok(handoverCalls[1].text.startsWith("You are Nightshift's engineering supervisor."));
- assert.match(h.getSupMessages().at(-1).content[0].text,/Overlevering/);
+ assert.match(h.getSupMessages().findLast(message=>message.type==='assistant').content[0].text,/Overlevering/);
  const state=JSON.parse(await fs.readFile(h.paths.state,'utf8'));
  assert.ok(state.events.some(item=>item.type==='handover_requested'));
  assert.ok(state.events.some(item=>item.type==='handover_created'));

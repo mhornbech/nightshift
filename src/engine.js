@@ -23,6 +23,11 @@ export function extractAssistant(messages,known){
   if(failed)throw Error(`OpenCode assistant request failed: ${failed.error?.message??'unknown assistant error'}`);
   return added.flatMap(m=>(m.parts??m.content??[]).filter(p=>p.type==='text').map(p=>p.text)).join('\n').trim();
 }
+export function nativeTurnOutcome(messages,known){
+ const recent=messages.filter(message=>!known.has(message.info?.id??message.id)&&['user','assistant','idle'].includes(message.type));
+ const last=recent.at(-1);
+ return last?.type==='idle'?last.outcome:null;
+}
 export function progressSignature(messages,known){
  const recent=messages.filter(message=>!known.has(message.info?.id??message.id));
  return createHash('sha256').update(JSON.stringify(recent.map(message=>[
@@ -417,28 +422,36 @@ export class Nightshift {
     const messages=await this.oc.messages(entry.session,entry.directory);
     this.assertTaskNotRestarted();
     const result=extractAssistant(messages,known);
+    const outcome=this.oc.requiresTurnOutcome?nativeTurnOutcome(messages,known):'succeeded';
+    if(['failed','interrupted'].includes(outcome))throw Error(`OpenCode generation ended with outcome: ${outcome}`);
     const signature=progressSignature(messages,known);
     if(signature!==lastSignature){lastSignature=signature;lastProgress=this.clock();record.lastSignature=signature;record.lastProgressAt=lastProgress;}
     record.observedAt=this.clock();await this.persist();
     if(state==='idle'){
       if(firstIdleAt===null)firstIdleAt=this.clock();
-      if(result&&this.clock()-firstIdleAt>=Math.max(1000,watchdog.idleGraceMs??3000)){
+      if(result&&outcome==='succeeded'&&this.clock()-firstIdleAt>=Math.max(1000,watchdog.idleGraceMs??3000)){
        this.submittedCalls.delete(entry.session);
        this.activeEntry=null;this.activeCallTaskId=null;
        return result;
       }
-      if(!result&&this.clock()-firstIdleAt>=(watchdog.emptyResponseGraceMs??15000)){
-        if(recovered>=(watchdog.maxRecoveries??2))throw Error('Idle without response; recovery limit reached');
-        // A completed prompt may have no assistant text, so a single bounded continue is allowed.
-        // Only recover when the API reports idle; never send a second prompt while busy.
+      if((!result||outcome!=='succeeded')&&this.clock()-firstIdleAt>=(watchdog.emptyResponseGraceMs??15000)){
+        if(recovered>=(watchdog.maxRecoveries??2))throw Error('Idle without a completed response; recovery limit reached');
+        // Idle foreground status does not prove a completed native turn. A server
+        // crash can leave an unfinished assistant, including earlier partial text.
+        // Only continue with confirmed idle status and no pending native input.
         await this.assertGloballyIdle();
+        if(this.oc.requiresTurnOutcome&&(await this.oc.inbox(entry.session,entry.directory)).length)throw new UnresolvedActivity('Queued native input prevents incomplete-turn recovery',[entry.session]);
         this.assertTaskNotRestarted();
         await this.ensureSession(entry);
   if(supervisor)await this.ensureSupervisorReadOnly();
         if(this.stopRequested&&!allowStop)throw new StopRequested('Stopped by user');
+        // Persist the allowance and discard partial answer text BEFORE the
+        // continuation. Its native history remains available as review evidence.
+        record.known=messages.map(message=>message.info?.id??message.id);known=new Set(record.known);
+        recovered++;record.recoveries=recovered;
+        event(this.state,'recovery',{session:entry.session,attempt:recovered,reason:outcome==='succeeded'?'empty_response':'incomplete_native_turn'});
         await this.submitPrompt(entry,'[Nightshift recovery] Continue the current task. If finished, give a concise completion summary. If blocked, explain why.');
-        recovered++;record.recoveries=recovered;firstIdleAt=null;
-        event(this.state,'recovery',{session:entry.session,attempt:recovered});await this.persist();
+        firstIdleAt=null;
       }
     }else{
       firstIdleAt=null;
@@ -464,12 +477,15 @@ export class Nightshift {
     if(firstIdleAt===null)firstIdleAt=this.clock();
     const messages=await this.oc.messages(entry.session,entry.directory);
     const result=extractAssistant(messages,known);
-    if(result||this.clock()-firstIdleAt>=(watchdog.idleGraceMs??2000)){
-     event(this.state,'budget_settled',{session:entry.session,task:this.activeCallTaskId,result:!!result});
+    const outcome=this.oc.requiresTurnOutcome?nativeTurnOutcome(messages,known):'succeeded';
+    if(['failed','interrupted'].includes(outcome))throw Error(`OpenCode generation ended with outcome: ${outcome}`);
+    const complete=!!result&&outcome==='succeeded';
+    if(complete||this.clock()-firstIdleAt>=(watchdog.idleGraceMs??2000)){
+     event(this.state,'budget_settled',{session:entry.session,task:this.activeCallTaskId,result:complete});
      await this.persist();
      this.activeEntry=null;this.activeCallTaskId=null;
-     if(result){this.submittedCalls.delete(entry.session);return result;}
-     throw new BudgetReached('Time budget reached and the in-flight generation finished without new output; its progress is preserved and the task remains resumable.');
+     if(complete){this.submittedCalls.delete(entry.session);return result;}
+     throw new BudgetReached('Time budget reached without a confirmed complete response; its progress is preserved and the task remains resumable.');
     }
     await sleep(Math.min(poll,Math.max(1,settleUntil-this.clock())));
     continue;
