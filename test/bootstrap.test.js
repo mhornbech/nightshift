@@ -14,14 +14,15 @@ test('initialization authenticates with the server manager password without pers
  let calls=0;
  t.mock.method(globalThis,'fetch',async(url,options)=>{
   calls++;
+  if(options.method==='GET')return new Response('{}',{status:404});
   assert.equal(url.pathname,'/api/session');
   assert.equal(options.method,'POST');
   assert.equal(options.headers.authorization,'Basic '+Buffer.from(`opencode:${password}`).toString('base64'));
-  return new Response(JSON.stringify({data:{id:'authenticated-supervisor'}}),{status:200});
+  return new Response(JSON.stringify({data:{id:JSON.parse(options.body).id}}),{status:200});
  });
  const config=await initializeConfig(configPath,root,new OpenCode({url:'http://127.0.0.1:4096',password}));
- assert.equal(calls,1);
- assert.equal(config.supervisor.session,'authenticated-supervisor');
+ assert.equal(calls,2);
+ assert.match(config.supervisor.session,/^ses_/);
  assert.equal(config.server.password,undefined);
  assert.ok(!(await fs.readFile(configPath,'utf8')).includes(password));
 });
@@ -31,14 +32,14 @@ test('first-run initialization creates one supervisor session and a default work
  t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const configPath=path.join(root,'.nightshift','config.json');
  const calls=[];
- const oc={createSession:async(directory,title)=>{
+ const oc={createSession:async(directory,title,model,options)=>{
   calls.push({directory,title});
-  return {id:'existing-supervisor-session'};
+  return {id:options.id};
  }};
 
  const config=await initializeConfig(configPath,root,oc);
  assert.deepEqual(calls,[{directory:path.join(root,'.nightshift','supervisor'),title:'Nightshift Supervisor'}]);
- assert.equal(config.supervisor.session,'existing-supervisor-session');
+ assert.match(config.supervisor.session,/^ses_/);
  assert.deepEqual(config.tasks,[]);
  assert.equal(config.server.url,'http://127.0.0.1:4096');
  assert.equal(config.stopAt,null);
@@ -96,19 +97,19 @@ test('ensure recreates a missing supervisor session and persists the new id',asy
    error.status=404;
    throw error;
   },
-  createSession:async(directory,title)=>{
+  createSession:async(directory,title,model,options)=>{
    created.push({directory,title});
-   return {id:'recreated-supervisor'};
+   return {id:options.id};
   }
  };
  const config={...existing};
  const result=await ensureSupervisorSession({config,configPath,workspaceRoot:root,oc});
  assert.equal(result.created,true);
- assert.equal(result.session,'recreated-supervisor');
- assert.equal(config.supervisor.session,'recreated-supervisor');
+ assert.equal(result.session,config.supervisor.session);
+ assert.match(config.supervisor.session,/^ses_/);
  assert.deepEqual(created,[{directory:path.join(root,'.nightshift','supervisor'),title:'Nightshift Supervisor'}]);
  const saved=JSON.parse(await fs.readFile(configPath,'utf8'));
- assert.equal(saved.supervisor.session,'recreated-supervisor');
+ assert.equal(saved.supervisor.session,config.supervisor.session);
  assert.equal(saved.supervisor.directory,'.nightshift/supervisor');
  await fs.access(path.join(root,'.nightshift','supervisor'));
 });
@@ -140,16 +141,16 @@ test('ensure creates a supervisor session when the config records none',async t=
  await fs.mkdir(path.dirname(configPath),{recursive:true});
  const existing={server:{url:'http://localhost:4096'},supervisor:{directory:'.nightshift/supervisor'},tasks:[]};
  await fs.writeFile(configPath,JSON.stringify(existing));
- const oc={createSession:async(directory,title)=>{
+ const oc={createSession:async(directory,title,model,options)=>{
   assert.equal(directory,path.join(root,'.nightshift','supervisor'));
   assert.equal(title,'Nightshift Supervisor');
-  return {id:'new-supervisor-when-unset'};
+  return {id:options.id};
  }};
  const config={...existing};
  const result=await ensureSupervisorSession({config,configPath,workspaceRoot:root,oc});
  assert.equal(result.created,true);
- assert.equal(config.supervisor.session,'new-supervisor-when-unset');
+ assert.match(config.supervisor.session,/^ses_/);
  const saved=JSON.parse(await fs.readFile(configPath,'utf8'));
- assert.equal(saved.supervisor.session,'new-supervisor-when-unset');
+ assert.equal(saved.supervisor.session,config.supervisor.session);
  assert.equal(saved.supervisor.directory,'.nightshift/supervisor');
 });

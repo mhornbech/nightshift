@@ -122,9 +122,10 @@ export class OpenCode {
     if(!Array.isArray(response?.data))throw Error('OpenCode returned an invalid model-list response');
     return response.data.filter(model=>model.enabled!==false&&(!model.type||model.type==='chat'));
   }
-  async createSession(dir,title,model){
-    const response=await this.req('POST','/api/session',dir,{title,location:{directory:dir},...(model?{model}:{})});
+  async createSession(dir,title,model,options={}){
+    const response=await this.req('POST','/api/session',dir,{title,location:{directory:dir},...(model?{model}:{}),...(options.id?{id:options.id}:{})});
     if(!response?.data?.id||typeof response.data.id!=='string')throw Error('OpenCode returned an invalid created-session response');
+    if(options.id&&response.data.id!==options.id)throw Error('OpenCode acknowledged a different session identity');
     if(response.data.location?.directory&&path.resolve(response.data.location.directory)!==path.resolve(dir))throw Error('OpenCode created the session in a different project directory');
     return response.data;
   }

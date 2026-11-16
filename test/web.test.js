@@ -46,7 +46,8 @@ async function setup(t,{spawnRun,apiPassword,managerPassword}={}){
    let raw='';for await(const chunk of req)raw+=chunk;
    const data=JSON.parse(raw);
    const directory=url.searchParams.get('directory');
-   const session={id:`created-${++createdSessions}`,title:data.title,model:data.model};
+   createdSessions++;
+   const session={id:data.id,title:data.title,model:data.model};
    sessionStore.set(directory,[...(sessionStore.get(directory)??[]),session]);
    return send(200,{data:session});
   }
@@ -329,15 +330,15 @@ test('missing developer sessions are created on work start and persisted once',a
  h.config.tasks[0].session=null;
  const saved=JSON.parse(await fs.readFile(h.configPath,'utf8'));saved.tasks[0].session=null;await fs.writeFile(h.configPath,JSON.stringify(saved));
  let calls=0;
- const oc={session:async()=>({}),createSession:async(directory,title)=>{
+ const oc={session:async id=>{if(id.startsWith('ses_')&&calls===0)throw Object.assign(Error('missing'),{status:404});return {id};},createSession:async(directory,title,model,options)=>{
   calls++;assert.equal(directory,h.project);assert.equal(title,'Nightshift: one');
-  return {id:'created-worker'};
+  return {id:options.id};
  }};
  await dispatchSessions(h.config,h.configPath,oc);
  await dispatchSessions(h.config,h.configPath,oc);
  assert.equal(calls,1);
- assert.equal(h.config.tasks[0].session,'created-worker');
- assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).tasks[0].session,'created-worker');
+ assert.match(h.config.tasks[0].session,/^ses_/);
+ assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).tasks[0].session,h.config.tasks[0].session);
 });
 
 test('live queue rejects dry-run and creates no sessions when no tasks are pending',async t=>{
@@ -551,9 +552,9 @@ test('workspace default model is persisted, validated and used only for new sess
  h.config.tasks.push({id:'default',directory:h.project,goal:'Default model',session:null},{id:'override',directory:h.project,goal:'Explicit model',model:override,session:null});
  const saved=JSON.parse(await fs.readFile(h.configPath,'utf8'));saved.tasks=h.config.tasks;await fs.writeFile(h.configPath,JSON.stringify(saved));
  await dispatchSessions(h.config,h.configPath,{
-  session:async()=>({}),
+  session:async id=>{if(id.startsWith('ses_'))throw Object.assign(Error('missing'),{status:404});return {id};},
   models:async()=>[model,override],
-  createSession:async(directory,title,selected)=>{calls.push(selected);return {id:`new-${calls.length}`};}
+  createSession:async(directory,title,selected,options)=>{calls.push(selected);return {id:options.id};}
  });
  assert.deepEqual(calls,[model,override]);
  assert.equal(h.config.tasks[0].session,'dev');
@@ -645,8 +646,8 @@ test('a live start recreates a missing supervisor session before launching the r
  }});
  const started=await post(h.origin,'/api/run',{mode:'live',confirm:true});
  assert.equal(started.status,202,await started.text());
- assert.equal(h.config.supervisor.session,'created-1');
- assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).supervisor.session,'created-1');
+ assert.match(h.config.supervisor.session,/^ses_/);
+ assert.equal(JSON.parse(await fs.readFile(h.configPath,'utf8')).supervisor.session,h.config.supervisor.session);
  assert.equal(h.getCreatedSessions(),1);
  child.emit('close',0);
 });
@@ -687,17 +688,18 @@ test('new task folders are reserved safely and created only at live session assi
  config.tasks=config.tasks.filter(task=>task.id==='new-one').map(task=>({...task,directory:path.join(h.root,task.directory)}));
  const calls=[];
  await dispatchSessions(config,h.configPath,{
-  createSession:async directory=>{assert.equal((await fs.stat(directory)).isDirectory(),true);calls.push(directory);return {id:'new-session'};}
+  createSession:async(directory,title,model,options)=>{assert.equal((await fs.stat(directory)).isDirectory(),true);calls.push(directory);return {id:options.id};}
  });
  assert.deepEqual(calls,[path.join(h.root,'cafe-demo')]);
  assert.equal(config.tasks[0].createDirectory,undefined);
- assert.equal(config.tasks[0].session,'new-session');
+ assert.match(config.tasks[0].session,/^ses_/);
 });
 
 test('live folder creation refuses a collision or symlink without creating a session',async t=>{
  const h=await setup(t);
  const target=path.join(h.root,'reserved');
  await fs.symlink(h.project,target);
+ const saved=JSON.parse(await fs.readFile(h.configPath,'utf8'));saved.tasks.push({id:'new',title:'Reserved',goal:'Work',directory:target,createDirectory:true});await fs.writeFile(h.configPath,JSON.stringify(saved));
  await assert.rejects(dispatchSessions({...h.config,tasks:[{id:'new',title:'Reserved',directory:target,createDirectory:true}]},h.configPath,{
   createSession:async()=>assert.fail('must not create a session')
  }),{code:'EEXIST'});

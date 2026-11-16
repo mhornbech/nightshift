@@ -27,14 +27,15 @@ test('package exposes the nightshift executable',async()=>{
 test('bare command initializes config and starts the dashboard with OpenCode API',async t=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-first-run-'));
  t.after(()=>fs.rm(root,{recursive:true,force:true}));
- let createdSessionDirectory;
+ let createdSessionDirectory,createdID;
  const api=http.createServer(async(request,response)=>{
   const url=new URL(request.url,'http://localhost');
   response.setHeader('content-type','application/json');
   if(url.pathname==='/api/info'){response.end(JSON.stringify({version:'test'}));return;}
   if(url.pathname==='/api/session'&&request.method==='POST'){
    createdSessionDirectory=url.searchParams.get('directory');
-   response.end(JSON.stringify({data:{id:'supervisor-from-api'}}));return;
+   let body='';for await(const chunk of request)body+=chunk;createdID=JSON.parse(body).id;
+   response.end(JSON.stringify({data:{id:createdID}}));return;
   }
   response.statusCode=404;
   response.end(JSON.stringify({error:'not found'}));
@@ -66,24 +67,24 @@ test('bare command initializes config and starts the dashboard with OpenCode API
  }
  assert.ok(match,`dashboard did not start: ${errors}`);
  assert.match(output,/Initialized workspace configuration/);
- assert.match(output,/Created supervisor session: supervisor-from-api/);
+ assert.ok(output.includes('Created supervisor session: '+createdID));
  assert.equal(createdSessionDirectory,path.join(root,'.nightshift','supervisor'));
 
  const config=JSON.parse(await fs.readFile(path.join(root,'.nightshift','config.json'),'utf8'));
- assert.equal(config.supervisor.session,'supervisor-from-api');
+ assert.equal(config.supervisor.session,createdID);
  assert.deepEqual(config.tasks,[]);
  assert.equal(config.server.password,undefined);
  const dashboard=await fetch(`http://127.0.0.1:${match[1]}/api/dashboard`);
  assert.equal(dashboard.status,200);
- assert.equal((await dashboard.json()).config.supervisor.session,'supervisor-from-api');
+ assert.equal((await dashboard.json()).config.supervisor.session,createdID);
  await stop();
 });
 
 test('a run recreates a missing supervisor session before doing anything else',async t=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-recreate-run-'));
  t.after(()=>fs.rm(root,{recursive:true,force:true}));
- let createdDirectory;
- const api=http.createServer((request,response)=>{
+ let createdDirectory,createdID;
+ const api=http.createServer(async(request,response)=>{
   const url=new URL(request.url,'http://localhost');
   response.setHeader('content-type','application/json');
   if(url.pathname==='/api/session/stale-supervisor'){
@@ -91,7 +92,8 @@ test('a run recreates a missing supervisor session before doing anything else',a
   }
   if(url.pathname==='/api/session'&&request.method==='POST'){
    createdDirectory=url.searchParams.get('directory');
-   response.end(JSON.stringify({data:{id:'recreated-supervisor'}}));return;
+   let body='';for await(const chunk of request)body+=chunk;createdID=JSON.parse(body).id;
+   response.end(JSON.stringify({data:{id:createdID}}));return;
   }
   response.statusCode=404;response.end(JSON.stringify({error:'not found'}));
  });
@@ -118,8 +120,8 @@ test('a run recreates a missing supervisor session before doing anything else',a
   child.on('close',code=>{clearTimeout(timer);resolve({code,output,errors});});
  });
  assert.equal(result.code,0,result.errors);
- assert.match(result.output,/Recreated missing supervisor session: recreated-supervisor/);
+ assert.ok(result.output.includes('Recreated missing supervisor session: '+createdID));
  assert.match(result.output,/DRY RUN/);
  assert.equal(createdDirectory,path.join(root,'.nightshift','supervisor'));
- assert.equal(JSON.parse(await fs.readFile(configPath,'utf8')).supervisor.session,'recreated-supervisor');
+ assert.equal(JSON.parse(await fs.readFile(configPath,'utf8')).supervisor.session,createdID);
 });

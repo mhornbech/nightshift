@@ -1,6 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {handleInteractions} from './interactions.js';
 import {prepareTaskDirectory} from './task-directory.js';
+import {prepareSession} from './session-preparation.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {projectInstructions} from './instructions.js';
@@ -8,9 +9,8 @@ import {taskVersion,validateSupervisorAction} from './supervisor-actions.js';
 import {createCall,submitJournaled} from './journal.js';
 import {resetTaskProgress} from './task-state.js';
 import {supervisorHistory} from './session-history.js';
-import {updateConfig,configConflict} from './config-store.js';
 import {safeRead,safeList,validateReadRequest,evidence,acquireLock} from './safety.js';
-import {OpenCode,parseDecision,extractJsonObject,loadState,saveState,newRunState,event,sleep,workspaceRootForConfig,report as buildReport} from './core.js';
+import {OpenCode,parseDecision,extractJsonObject,loadState,saveState,newRunState,event,sleep,report as buildReport} from './core.js';
 
 const TERMINAL_TASK_STATUSES=new Set(['accepted','blocked','budget_exhausted','needs_human_review']);
 const supervisorDenied=session=>Array.isArray(session.permissions)&&session.permissions.length===1&&session.permissions[0].action==='*'&&session.permissions[0].resource==='*'&&session.permissions[0].effect==='deny';
@@ -118,7 +118,7 @@ export class Nightshift {
    try{
     const session=await this.oc.session(entry.session,entry.directory);
     if(session.location?.directory&&path.resolve(session.location.directory)!==path.resolve(entry.directory))throw Error('Assigned OpenCode session belongs to a different project directory; reassign it explicitly');
-    return;
+    if(!entry.sessionPreparation)return;
    }
    catch(error){if(error.status!==404&&!/HTTP 404/.test(error.message??''))throw error;}
   }
@@ -128,17 +128,7 @@ export class Nightshift {
    const models=await this.oc.models(entry.directory);
    if(!models.some(item=>item.id===model.id&&item.providerID===model.providerID))throw Error(`Selected model is not available for task ${entry.id}`);
   }
-  const previousSession=entry.session??null;
-  entry.session=(await this.oc.createSession(entry.directory,entry.id?`Nightshift: ${entry.title??entry.id}`:'Nightshift Supervisor',model)).id;
-  if(this.paths.config){
-   await updateConfig(this.paths.config,saved=>{
-    const current=entry.id?saved.tasks.find(task=>task.id===entry.id):saved.supervisor;
-    if(!current)throw configConflict('Task was removed during developer preparation');
-    if((current.session??null)!==previousSession)throw configConflict('Session assignment changed during developer preparation');
-    if(path.resolve(workspaceRootForConfig(this.paths.config),current.directory)!==entry.directory)throw configConflict('Project directory changed during developer preparation');
-    current.session=entry.session;
-   });
-  }
+  await prepareSession({entry,configPath:this.paths.config,oc:this.oc,title:entry.id?`Nightshift: ${entry.title??entry.id}`:'Nightshift Supervisor',model});
  }
  async preflight({createSessions=false,includeTasks=true}={}){
   const completed=new Set(['accepted','blocked','budget_exhausted','needs_human_review']);

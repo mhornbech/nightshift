@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {acquireLock} from './safety.js';
-import {updateConfig,configConflict} from './config-store.js';
+import {updateConfig} from './config-store.js';
+import {prepareSession,reserveSession} from './session-preparation.js';
 
 export function defaultConfig(){
  return {
@@ -31,8 +32,15 @@ export async function initializeConfig(configPath,workspaceRoot,oc){
   const config=defaultConfig();
   const supervisorDirectory=path.resolve(workspaceRoot,config.supervisor.directory);
   await fs.mkdir(supervisorDirectory,{recursive:true,mode:0o700});
-  config.supervisor.session=(await oc.createSession(supervisorDirectory,SUPERVISOR_TITLE)).id;
-  return await updateConfig(configPath,current=>current??config,{allowMissing:true});
+  config.supervisor.sessionPreparation=reserveSession(supervisorDirectory,SUPERVISOR_TITLE);
+  config.supervisor.session=config.supervisor.sessionPreparation.id;
+  const saved=await updateConfig(configPath,current=>current??config,{allowMissing:true});
+  if(saved.supervisor.sessionPreparation){
+   const entry={...saved.supervisor,directory:supervisorDirectory};
+   await prepareSession({entry,configPath,oc,title:SUPERVISOR_TITLE});
+   saved.supervisor.session=entry.session;delete saved.supervisor.sessionPreparation;
+  }
+  return saved;
  }finally{
   await unlock();
  }
@@ -47,19 +55,15 @@ export async function ensureSupervisorSession({config,configPath,workspaceRoot,o
    try{
     const session=await oc.session(supervisor.session,directory);
     if(session.location?.directory&&path.resolve(session.location.directory)!==directory)throw Error('Supervisor session belongs to a different directory; correct its assignment explicitly');
-    return {created:false,session:supervisor.session};
+    if(!supervisor.sessionPreparation)return {created:false,session:supervisor.session};
    }catch(error){
     if(!isSessionMissing(error))throw error;
    }
   }
   await fs.mkdir(directory,{recursive:true,mode:0o700});
-  config.supervisor={...supervisor,session:(await oc.createSession(directory,SUPERVISOR_TITLE)).id};
-  await updateConfig(configPath,current=>{
-   if((current.supervisor?.session??null)!==(supervisor?.session??null))throw configConflict('Supervisor assignment changed during session preparation');
-   if(path.resolve(workspaceRoot,current.supervisor?.directory??'.nightshift/supervisor')!==directory)throw configConflict('Supervisor directory changed during session preparation');
-   current.supervisor??={directory:'.nightshift/supervisor'};
-   current.supervisor.session=config.supervisor.session;
-  });
+  const entry={...supervisor,directory};
+  await prepareSession({entry,configPath,oc,title:SUPERVISOR_TITLE});
+  config.supervisor={...supervisor,session:entry.session};delete config.supervisor.sessionPreparation;
   return {created:true,session:config.supervisor.session};
  }finally{
   await unlock();
