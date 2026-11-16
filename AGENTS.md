@@ -21,5 +21,6 @@ Build a small, local-first AI engineering supervisor that takes over the user's 
 - Prefer minimal dependencies and incremental tests. Preserve dry-run as default and explicit opt-in for live prompts.
 - Verify actual OpenCode API behavior against the installed version; current mock tests cannot prove live compatibility.
 - Installed v2.2.5 requires `location.directory` in the session creation body. Prompt IDs are durably deduplicated. Distinguish queued input (PATCH to steer) from already-steered input (wake with the same prompt ID); a steer-to-steer PATCH returns 409. Preserve these verified native contracts rather than infer behavior from mocks.
+- Reserve native session IDs before creation. Foreground idle after a backend crash does not prove completion: require a new native `idle` message with `outcome: succeeded`. Preserve bounded, journaled continuation and do not review earlier partial text as the final answer. These contracts were checked live on v2.2.5.
 - Never claim OS-level read-only isolation, server-wide locking, crash safety, or scheduling are implemented unless demonstrated.
 - Avoid destructive Git commands, deployments, secret access and external side effects in automated tests.

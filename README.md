@@ -90,7 +90,7 @@ node src/cli.js report
 Run `npm test` to execute the unit tests plus `test/integration.mock.test.js` and `test/web.test.js`.
 The tests create disposable Git and non-Git projects and local fake OpenCode v2 HTTP servers. They verify API routes and response shapes, Git/non-Git review evidence, reviewer/worker exchange, bounded recovery, explicit provider-error handling, path containment, task CRUD/session assignment, busy-session waiting, minimum effort and report generation. No real LLM is involved in the automated suite; reviewer and worker responses are deterministic fixtures.
 
-**Live validation:** see [the native validation report](docs/VALIDERING_2026-11-15.md) for real model cycles, interruption, permissions and process recovery. Visual TUI confirmation, long unattended runs and broader external/manual race coverage remain. Never put credentials in the repository or logs.
+**Live validation:** see [the initial native validation report](docs/VALIDERING_2026-11-15.md) for real model cycles, interruption and permissions, and [the recovery follow-up](docs/VALIDERING_2026-11-16.md) for durable preparation and crashes during active generation. Visual TUI confirmation, long unattended runs and broader external/manual race coverage remain. Never put credentials in the repository or logs.
 
 New dashboard tasks default to a new folder in the workspace. The folder name is
 reserved from the title (for example, `Café Demo` becomes `cafe-demo`), with numeric
@@ -98,10 +98,15 @@ suffixes for names already present or reserved by other tasks. The folder is cre
 only when live work starts; saving a task alone creates no folder or OpenCode session.
 Choose an existing project in the task form to keep working in that project instead.
 If the reserved path becomes occupied before starting, Nightshift refuses to reuse it.
+Folder creation journals a private staging name and its device/inode before publishing
+the directory through GNU `mv --no-clobber --no-target-directory` on Linux. A restart
+can recognize its own published folder without adopting or overwriting a collision.
 
 Live runs started from either the CLI or dashboard prepare each developer task at dispatch. A missing project or failed developer-session preparation marks that task for review and allows the next task to run. Supervisor preparation remains a run-wide prerequisite. The read-only `check` command still checks all pending projects.
 
 The watchdog observes changes to text, reasoning and tool content in newly observed messages, including streamed updates within an existing message part. Changes to pre-existing transcript messages do not reset its progress timer. This is a polling heuristic, not a native event or completion guarantee.
+
+Foreground idle status alone does not complete a response: the native history must also end with a new successful `idle` outcome. An OpenCode crash can leave an unfinished assistant despite reporting no foreground activity. Such a turn may receive a bounded continuation only with confirmed idle status and an empty inbox. Its recovery allowance and partial-answer boundary are saved before admission; earlier partial text cannot become the final answer. Native failed/interrupted outcomes cannot pass review, including during deadline settling.
 
 Failed or budget-expired Nightshift submissions are tracked during the current process and reconciled before queue continuation, including supervisor generations and lost prompt acknowledgements. Interrupt requests use `resume=false`. A lost interrupt acknowledgement is observed rather than resent. If interruption cannot be confirmed within `watchdog.interruptGraceMs` (default 30 s), the run records a blocking reason and unresolved session IDs, sends no further task or handover prompts, and releases its local lock. A later live start clears that block only after actual idle checks pass.
 
@@ -111,11 +116,13 @@ Observed effort and queue waiting survive process death. The unobserved gap is l
 
 Question capture, interruption, decision context and continuation identity are journaled together. A cancelled native form can be answered from its captured schema after restart; a previously admitted continuation is recovered with the same ID. An already-settled native form is not answered again or interrupted merely because its reply acknowledgement was lost. Question time limits survive restart. Permission attempts are reconciled against actual pending request IDs: absent requests are not granted again, while an unsettled request can be handled by a new runtime instance. Repeated ambiguous attempts in the same instance are refused. Task edits invalidate captured interactions instead of applying stale answers.
 
-Inbox recovery distinguishes queued from already-steered input. A queued input changes delivery through PATCH; v2.2.5 rejects a steer-to-steer PATCH. Already-steered input is woken using the same deduplicated native prompt ID after checking identity and other queued work. Both branches and an OpenCode process restart with durably queued input were checked live. See [the validation report](docs/VALIDERING_2026-11-15.md); this does not establish real overnight reliability or recovery from every active-backend/disk failure.
+Inbox recovery distinguishes queued from already-steered input. A queued input changes delivery through PATCH; v2.2.5 rejects a steer-to-steer PATCH. Already-steered input is woken using the same deduplicated native prompt ID after checking identity and other queued work. Both branches and an OpenCode process restart with durably queued input were checked live. Recovery after active-generation crashes and safe stopping while the backend remains unavailable were also checked; see [the recovery follow-up](docs/VALIDERING_2026-11-16.md). This does not establish real overnight reliability, automatic service restart or recovery from every disk failure.
 
 Nightshift's config writers use a shared local write lease and synced atomic replacement. Dashboard saves apply only changed editable fields to the latest file, preserving concurrent session assignments, other settings and fields the UI does not expose. Conflicting changes to the same field or a stale deletion return HTTP 409 instead of overwriting the newer value. This coordinates Nightshift writers; an external editor does not participate in that lease, and config/state/project files are not one filesystem transaction.
 
 New sessions use the native `location.directory` creation field. Assigned sessions whose reported directory differs from the task are refused without automatic replacement; correct the assignment explicitly. Recovery also refuses to replay work into a session that has moved to another directory. Sessions created by an older preview may need their assignment corrected if they were created in the OpenCode server's default directory.
+
+Session preparation reserves a native session ID in config before POST, including initial supervisor creation. After a crash or lost acknowledgement, the same ID is looked up and reused; an unfinished reservation never allocates a different identity. Client-selected session IDs were verified against v2.2.5, and a different acknowledgement is refused.
 
 Waiting for other OpenCode activity is bounded by `watchdog.sessionIdleMs` (default 5 min; zero checks status without waiting). A timeout records a run-wide block and never interrupts external work. Tasks that have not sent a prompt remain pending. Queue waiting is recorded separately as `queueWaitMs` and does not count toward task effort or minimum time.
 

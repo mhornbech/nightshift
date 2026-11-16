@@ -2,7 +2,7 @@
 
 Vurderet 15. november 2026 mod commit `a802e51` og revideret efter brugerens fem afklaringer. Planen beskriver kommende udvikling; den ændrer ikke applikationens runtime og opretter ingen Nightshift-tasks.
 
-Punkt 1–3 er implementeret i en første kerneleverance og afprøvet med kontrollerede native forløb, processtop og OpenCode-genstart. Se [implementeringsstatus](IMPLEMENTERINGSSTATUS.md) og [valideringsrapport](VALIDERING_2026-11-15.md). Virkelig 16-timers-/weekenddrift og de øvrige anførte grænser er fortsat udestående evidens.
+Punkt 1–3 er implementeret og afprøvet med kontrollerede native forløb, processtop og OpenCode-genstart. Den 16. november blev afbrudt mappe-/sessionsoprettelse og nedbrud under aktiv modelgeneration også håndteret og valideret. Se [implementeringsstatus](IMPLEMENTERINGSSTATUS.md), [den første valideringsrapport](VALIDERING_2026-11-15.md) og [opfølgningen](VALIDERING_2026-11-16.md). Virkelig 16-timers-/weekenddrift og de øvrige anførte grænser er fortsat udestående evidens.
 
 **Produktmål og fastlagte beslutninger**
 
@@ -89,7 +89,7 @@ Kodegrundlag: [eksisterende strukturerede reviewhandlinger](../src/engine.js#L33
 
 **3. Holdbar genoptagelse og afstemning af API-handlinger**
 
-Ved planens start fandtes atomisk erstatning af JSON-filer og en journal for interactions, men ingen fuld afstemning af runtimefase, developer-/supervisorprompts og native resultater. Nu er den varige kerne implementeret med stabile besked-ID'er, fase-checkpoints, interaktionsafstemning, ejeridentitet for proceslåse og beskyttede configopdateringer. De konkrete processtopscenarier og resterende grænser fremgår af [valideringsrapporten](VALIDERING_2026-11-15.md). Dashboardets levetid og automatisk procesgenstart er fortsat punkt 7.
+Ved planens start fandtes atomisk erstatning af JSON-filer og en journal for interactions, men ingen fuld afstemning af runtimefase, developer-/supervisorprompts og native resultater. Nu er genoptagelsen implementeret med stabile besked- og sessions-ID'er, fase-checkpoints, interaktionsafstemning, ejeridentitet for proceslåse, beskyttede configopdateringer og journalført mappeoprettelse. Native succesudfald kræves før review, så ledig status efter et backendnedbrud ikke gør et delvist svar færdigt. De konkrete processtopscenarier og resterende grænser fremgår af [den første rapport](VALIDERING_2026-11-15.md) og [opfølgningen](VALIDERING_2026-11-16.md). Dashboardets levetid og automatisk procesgenstart er fortsat punkt 7.
 
 Gem en handlingjournal med stabil identitet, taskversion, session, fase, afsendelsesforsøg, kvittering og observeret resultat. Ved opstart afstemmes journal, historik og serveraktivitet før gentagelse. Verificér installeret API-understøttelse af entydig optagelse; en timeout på et POST betyder ikke, at handlingen ikke blev udført. Læsekald kan få afgrænsede retries, mens uafklarede afsendelser skal undersøges.
 
