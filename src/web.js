@@ -40,11 +40,22 @@ async function listProjects(root,config){
  try{entries=await fs.readdir(root,{withFileTypes:true});}
  catch(error){if(error.code==='ENOENT')return [];throw error;}
  const excluded=new Set([path.resolve(config.supervisor.directory)]);
- return entries
+ const projects=entries
   .filter(entry=>entry.isDirectory()&&!entry.isSymbolicLink()&&!entry.name.startsWith('.'))
   .map(entry=>({name:entry.name,directory:path.resolve(root,entry.name)}))
   .filter(project=>!excluded.has(project.directory))
   .sort((a,b)=>a.name.localeCompare(b.name));
+ for(const task of config.tasks){
+  if(!task.createDirectory&&!excluded.has(task.directory)&&!projects.some(project=>project.directory===task.directory))projects.push({name:task.directory,directory:task.directory});
+ }
+ return projects;
+}
+
+async function validateProjectRoot(root){
+ if(typeof root!=='string'||!path.isAbsolute(root))throw requestError(400,'Projektroden skal være en absolut sti');
+ let info;try{info=await fs.stat(root);}catch(error){if(['ENOENT','ENOTDIR'].includes(error.code))throw requestError(400,'Projektroden findes ikke');throw error;}
+ if(!info.isDirectory())throw requestError(400,'Projektroden skal være en mappe');
+ return path.resolve(root);
 }
 
 async function persistConfig(configPath,config,base){
@@ -67,7 +78,7 @@ async function reserveTaskDirectory(title,root,tasks){
 }
 
 
-function validateTaskInput(input,existing,projects){
+async function validateTaskInput(input,existing,projects){
  if(!input||typeof input!=='object')throw requestError(400,'Task body must be an object');
  const id=String(input.id??'').trim();
  if(!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(id))throw requestError(400,'Task ID must be 1-64 letters, numbers, dots, underscores or hyphens');
@@ -75,7 +86,12 @@ function validateTaskInput(input,existing,projects){
  const title=String(input.title??id).trim();
  if(!title||title.length>120)throw requestError(400,'Task title must be between 1 and 120 characters');
  const directory=String(input.directory??'');
- if(!input.createDirectory&&!projects.some(project=>project.directory===directory))throw requestError(400,'Choose a project from the approved project list');
+ if(!input.createDirectory){
+  if(!path.isAbsolute(directory))throw requestError(400,'Projektstien skal være absolut');
+  let info;try{info=await fs.stat(directory);}catch(error){if(['ENOENT','ENOTDIR'].includes(error.code))throw requestError(400,'Projektmappen findes ikke');throw error;}
+  if(!info.isDirectory())throw requestError(400,'Projektstien skal være en mappe');
+  if(path.resolve(directory)===path.resolve(input.supervisorDirectory))throw requestError(400,'Supervisorens mappe kan ikke bruges som projekt');
+ }
  const goal=String(input.goal??'').trim();
  if(!goal)throw requestError(400,'Task goal is required');
  const priority=Number(input.priority??100);
@@ -93,7 +109,7 @@ function validateTaskInput(input,existing,projects){
  if(model!==null&&(!model||typeof model!=='object'||typeof model.id!=='string'||!model.id||typeof model.providerID!=='string'||!model.providerID||Object.keys(model).some(key=>!['id','providerID'].includes(key))))throw requestError(400,'Invalid model selection');
  if(input.createDirectory&&session)throw requestError(400,'New folders cannot reuse a session');
  if(session&&model)throw requestError(400,'Model is locked to the existing session');
- return {id,title,directory,goal,priority,minMinutes,maxMinutes,maxIterations,session,...(input.createDirectory?{createDirectory:true}:{}),...(model?{model}:{})};
+ return {id,title,directory,projectRoot:input.projectRoot,goal,priority,minMinutes,maxMinutes,maxIterations,session,...(input.createDirectory?{createDirectory:true}:{}),...(model?{model}:{})};
 }
 
 function authHeaders(password){
@@ -270,7 +286,7 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
      config:{
      stopAt:fresh.stopAt??null,
       defaultModel:fresh.defaultModel??null,
-      tasks:fresh.tasks.map(({id,title,goal,directory,session,model,priority,minMinutes,maxMinutes,maxIterations,createDirectory})=>({id,title:title??id,goal,directory,createDirectory:createDirectory===true,projectPath:path.relative(workspaceRoot,directory)||'.',session,model:model??null,priority:priority??100,minMinutes:minMinutes??null,maxMinutes:maxMinutes??null,maxIterations:maxIterations??null})),
+      tasks:fresh.tasks.map(({id,title,goal,directory,projectRoot,session,model,priority,minMinutes,maxMinutes,maxIterations,createDirectory})=>({projectRoot:projectRoot??path.dirname(directory),id,title:title??id,goal,directory,createDirectory:createDirectory===true,projectPath:path.relative(workspaceRoot,directory)||'.',session,model:model??null,priority:priority??100,minMinutes:minMinutes??null,maxMinutes:maxMinutes??null,maxIterations:maxIterations??null})),
       supervisor:{session:fresh.supervisor.session,directory:fresh.supervisor.directory}
      },
      projects:projects.map(project=>({...project,relativePath:path.relative(workspaceRoot,project.directory)||'.'})),
@@ -279,11 +295,18 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
      runtime:{...runtime}
     });return;
    }
+   if(req.method==='GET'&&url.pathname==='/api/projects'){
+    const root=await validateProjectRoot(url.searchParams.get('root'));
+    const fresh=await loadCurrentConfig(configPath);
+    const projects=await listProjects(root,{...fresh,tasks:[]});
+    respond(200,{projects:projects.map(project=>({...project,relativePath:path.relative(root,project.directory)}))});return;
+   }
    if(req.method==='GET'&&['/api/sessions','/api/models'].includes(url.pathname)){
     const directory=url.searchParams.get('directory')??(url.pathname==='/api/models'?workspaceRootForConfig(configPath):null);
     const workspaceRoot=workspaceRootForConfig(configPath);
        const fresh=await loadCurrentConfig(configPath);
-       const projects=await listProjects(workspaceRoot,fresh);
+       const queryRoot=url.searchParams.get('root');
+       const projects=await listProjects(queryRoot?await validateProjectRoot(queryRoot):workspaceRoot,fresh);
     if(!(url.pathname==='/api/models'&&directory===workspaceRoot)&&!projects.some(project=>project.directory===directory))throw requestError(400,'Choose an approved project directory');
     if(!openCodeServer||!(await openCodeServer.status()).connected)throw requestError(503,'OpenCode server is not available');
     if(url.pathname==='/api/models'){
@@ -366,13 +389,14 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
       const workspaceRoot=workspaceRootForConfig(configPath);
       const fresh=await loadCurrentConfig(configPath);
       const projects=await listProjects(workspaceRoot,fresh);
+      const projectRoot=req.method==='DELETE'?null:await validateProjectRoot(body.projectRoot??workspaceRoot);
       let nextTasks;
       let affectedId;
       if(taskCollection){
        const nextPriority=Math.max(0,...fresh.tasks.map(task=>task.priority??100))+1;
        if(body.createDirectory!==undefined&&typeof body.createDirectory!=='boolean')throw requestError(400,'Invalid folder selection');
-       const directory=body.createDirectory?await reserveTaskDirectory(String(body.title??body.id??''),workspaceRoot,fresh.tasks):body.directory;
-       const task=validateTaskInput({...body,directory,priority:body.priority??nextPriority},fresh.tasks,projects);
+       const directory=body.createDirectory?await reserveTaskDirectory(String(body.title??body.id??''),projectRoot,fresh.tasks):body.directory;
+       const task=await validateTaskInput({...body,directory,projectRoot,supervisorDirectory:fresh.supervisor.directory,priority:body.priority??nextPriority},fresh.tasks,projects);
        if(task.model){
         const models=await oc.models(task.createDirectory?workspaceRootForConfig(configPath):task.directory);
         if(!models.some(model=>model.id===task.model.id&&model.providerID===task.model.providerID))throw requestError(400,'Selected model is not available');
@@ -393,8 +417,9 @@ export function createDashboardServer({config,configPath,paths,cliPath,openCodeS
         nextTasks=fresh.tasks.filter(task=>task.id!==id);
        }
        else{
+        if(body.createDirectory&&current.createDirectory&&projectRoot!==path.dirname(current.directory))throw requestError(400,'Vælg samme rod for en reserveret mappe');
         if(body.createDirectory&&!current.createDirectory)throw requestError(400,'New folders can only be selected when creating a task');
-        const task=validateTaskInput({...body,...(current.createDirectory&&body.createDirectory?{directory:current.directory,createDirectory:true}:{createDirectory:false}),priority:body.priority??current.priority,originalId:id},fresh.tasks,projects);
+        const task=await validateTaskInput({...body,projectRoot,supervisorDirectory:fresh.supervisor.directory,...(current.createDirectory&&body.createDirectory?{directory:current.directory,createDirectory:true}:{createDirectory:false}),priority:body.priority??current.priority,originalId:id},fresh.tasks,projects);
         if(task.id!==id)throw requestError(400,'Task ID cannot be changed');
         if(task.model){
          const models=await oc.models(task.createDirectory?workspaceRootForConfig(configPath):task.directory);

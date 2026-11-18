@@ -238,6 +238,9 @@ function renderTaskDetails(task,data,refreshDetails=false){
  const titleInput=element('input','details-input');
  titleInput.name='title';titleInput.required=true;titleInput.maxLength=120;titleInput.value=draft.title??(isNew?'':task.title??task.id);
  titleLabel.append(titleInput);form.append(titleLabel);
+ const rootLabel=element('label','details-field','Projektrod');
+ const rootInput=element('input','details-input');rootInput.name='projectRoot';rootInput.value=draft.projectRoot??data.workspaceRoot;rootInput.placeholder=data.workspaceRoot;
+ rootLabel.append(rootInput);form.append(rootLabel);
  const projectLabel=element('label','details-field','Projekt');
  const projectSelect=element('select','details-input');
  projectSelect.name='directory';projectSelect.required=true;
@@ -246,6 +249,13 @@ function renderTaskDetails(task,data,refreshDetails=false){
  projectSelect.value=draft.createDirectory?'__new__':draft.directory;
  projectLabel.append(projectSelect);
  form.append(projectLabel);
+ if(rootInput.value!==data.workspaceRoot){
+  void fetch(`/api/projects?root=${encodeURIComponent(rootInput.value)}`).then(response=>response.json()).then(result=>{
+   if(!result.projects)return;
+   for(const project of result.projects)if(!Array.from(projectSelect.options).some(option=>option.value===project.directory))projectSelect.add(new Option(project.relativePath,project.directory));
+   projectSelect.value=draft.createDirectory?'__new__':draft.directory;
+  }).catch(error=>showNotice(error.message,true));
+ }
  const goalLabel=element('label','details-field','Beskrivelse');
  const goal=element('textarea','details-input',draft.goal);
  goal.name='goal';goal.rows=4;goal.required=true;
@@ -311,7 +321,7 @@ function renderTaskDetails(task,data,refreshDetails=false){
   actions.append(remove);
  }
  form.append(actions);
- const baseline={title:task.title??task.id,directory:task.directory,createDirectory:task.createDirectory===true,goal:task.goal,minMinutes:task.minMinutes??null,maxMinutes:task.maxMinutes??null,maxIterations:task.maxIterations??null,session:task.session??null,model:task.session?null:task.model??null};
+ const baseline={title:task.title??task.id,directory:task.directory,projectRoot:task.projectRoot??data.workspaceRoot,createDirectory:task.createDirectory===true,goal:task.goal,minMinutes:task.minMinutes??null,maxMinutes:task.maxMinutes??null,maxIterations:task.maxIterations??null,session:task.session??null,model:task.session?null:task.model??null};
  const trackDraft=()=>{
   const values=readTaskDraft(form);
   const changed=isNew||JSON.stringify(values)!==JSON.stringify(baseline);
@@ -322,6 +332,16 @@ function renderTaskDetails(task,data,refreshDetails=false){
  form.addEventListener('input',trackDraft);
  form.addEventListener('change',async event=>{
   trackDraft();
+  if(event.target===rootInput){
+   try{
+    const response=await fetch(`/api/projects?root=${encodeURIComponent(rootInput.value.trim()||data.workspaceRoot)}`);
+    const result=await response.json();if(!response.ok)throw Error(result.error);
+    projectSelect.replaceChildren();
+    if(isNew||task.createDirectory)projectSelect.add(new Option('Ny mappe fra opgavens titel (oprettes ved start)','__new__'));
+    for(const project of result.projects)projectSelect.add(new Option(project.relativePath,project.directory));
+    sessionSelect.replaceChildren(new Option('Opret ny ved arbejdsstart',''));newModel=null;syncModel();trackDraft();
+   }catch(error){showNotice(error.message,true);}
+  }
   if(event.target===projectSelect){
    newModel=null;
    sessionSelect.replaceChildren(new Option('Henter sessioner…',''));
@@ -425,6 +445,7 @@ function readTaskDraft(form){
  return {
   title:form.elements.title.value.trim(),
   directory:form.elements.directory.value,
+  projectRoot:form.elements.projectRoot.value.trim()||currentData.workspaceRoot,
   createDirectory:form.elements.directory.value==='__new__',
   goal:form.elements.goal.value,
   minMinutes:form.elements.minMinutes.value===''?null:Number(form.elements.minMinutes.value),
@@ -457,12 +478,12 @@ function updateOpenSessionLabels(){
 }
 
 async function loadProjectSessions(directory){
- if(!directory||directory==='__new__'||currentData?.config.tasks.some(task=>task.directory===directory&&task.createDirectory)){projectSessions.set(directory,[]);projectModels.set(directory,defaultModels??[]);return;}
- const response=await fetch(`/api/sessions?directory=${encodeURIComponent(directory)}`,{cache:'no-store'});
+ if(!directory||directory==='__custom__'||directory==='__new__'||currentData?.config.tasks.some(task=>task.directory===directory&&task.createDirectory)){projectSessions.set(directory,[]);projectModels.set(directory,defaultModels??[]);return;}
+ const response=await fetch(`/api/sessions?directory=${encodeURIComponent(directory)}&root=${encodeURIComponent(byId('task-details').querySelector('[name=projectRoot]')?.value||currentData.workspaceRoot)}`,{cache:'no-store'});
  const data=await response.json();
  if(!response.ok)throw Error(data.error??'Sessioner kunne ikke indlæses');
  projectSessions.set(directory,data.sessions);
- const modelsResponse=await fetch(`/api/models?directory=${encodeURIComponent(directory)}`,{cache:'no-store'});
+ const modelsResponse=await fetch(`/api/models?directory=${encodeURIComponent(directory)}&root=${encodeURIComponent(byId('task-details').querySelector('[name=projectRoot]')?.value||currentData.workspaceRoot)}`,{cache:'no-store'});
  const modelData=await modelsResponse.json();
  if(!modelsResponse.ok)throw Error(modelData.error??'Modeller kunne ikke indlæses');
  projectModels.set(directory,modelData.models);

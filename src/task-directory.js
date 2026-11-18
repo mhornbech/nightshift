@@ -15,7 +15,7 @@ async function syncDirectory(file){const handle=await fs.open(file,'r');try{awai
 export async function prepareTaskDirectory(task,configPath){
  if(!task.createDirectory)return;
  if(!configPath)throw Error('New task folders require a config path');
- const workspace=workspaceRootForConfig(configPath);
+ const workspace=task.projectRoot??workspaceRootForConfig(configPath);
  const root=await fs.realpath(workspace);
  if(path.dirname(task.directory)!==workspace||!/^([a-z0-9]+-)*[a-z0-9]+$/.test(path.basename(task.directory)))throw Error('Invalid new task directory');
  const release=await acquireLock(configPath+'.directory.lock',{waitMs:5000});

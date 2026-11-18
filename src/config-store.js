@@ -46,7 +46,7 @@ export function mergeDashboardConfig(raw,base,next,root){
   }
   if(same(previous,updated))continue;
   if(!latest)throw configConflict(`Task ${previous.id} was removed before saving.`);
-  for(const key of ['title','directory','goal','priority','minMinutes','maxMinutes','maxIterations','session','createDirectory','model'])set(latest,key,previous[key],updated[key],`${previous.id}.${key}`);
+  for(const key of ['title','directory','projectRoot','goal','priority','minMinutes','maxMinutes','maxIterations','session','createDirectory','model'])set(latest,key,previous[key],updated[key],`${previous.id}.${key}`);
  }
  for(const added of next.tasks.filter(task=>!base.tasks.some(previous=>previous.id===task.id))){
   if(merged.has(added.id))throw configConflict(`Task ${added.id} was created concurrently.`);
@@ -57,7 +57,7 @@ export function mergeDashboardConfig(raw,base,next,root){
  if(beforeOrder.length===nextOrder.length&&beforeOrder.every(id=>nextOrder.includes(id))&&!same(beforeOrder,nextOrder)){
   tasks=[...nextOrder.map(id=>merged.get(id)),...tasks.filter(task=>!nextOrder.includes(task.id))];
  }
- const result={...raw,defaultModel:current.defaultModel??null,stopAt:current.stopAt??null,tasks:tasks.map(task=>({...task,directory:path.relative(root,task.directory)||'.'}))};
+ const result={...raw,defaultModel:current.defaultModel??null,stopAt:current.stopAt??null,tasks:tasks.map(task=>({...task,directory:task.directory===root||task.directory.startsWith(root+path.sep)?path.relative(root,task.directory)||'.':task.directory}))};
  delete result.projectsRoot;
  return result;
 }

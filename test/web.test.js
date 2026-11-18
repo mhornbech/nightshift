@@ -209,7 +209,7 @@ test('dashboard creates, updates and deletes project-bound tasks',async t=>{
  const dashboard=await (await fetch(h.origin+'/api/dashboard')).json();
  assert.equal(dashboard.config.tasks.find(task=>task.title==='Improved task title').id,'second-task');
  const wrongProject=await post(h.origin,'/api/tasks',{
-  id:'outside',directory:h.root,goal:'Outside project',maxMinutes:5
+  id:'outside',directory:path.join(h.root,'missing'),goal:'Outside project',maxMinutes:5
  });
  assert.equal(wrongProject.status,400);
  const deleted=await fetch(`${h.origin}/api/tasks/second-task`,{
@@ -753,4 +753,39 @@ test('dashboard live start defers developer folders and sessions to engine dispa
  assert.equal(current.session,null);
  assert.equal(current.createDirectory,true);
  assert.equal(await fs.readFile(collision,'utf8'),'User file');
+});
+
+test('tasks accept independent existing absolute project paths',async t=>{
+ const h=await setup(t);
+ const outside=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-project-'));
+ t.after(()=>fs.rm(outside,{recursive:true,force:true}));
+ const task={id:'external',title:'External',goal:'Work',directory:outside};
+ for(const directory of ['relative',path.join(outside,'missing'),h.configPath]){
+  assert.equal((await post(h.origin,'/api/tasks',{...task,directory})).status,400);
+ }
+ assert.equal((await post(h.origin,'/api/tasks',task)).status,201);
+ const data=await (await fetch(h.origin+'/api/dashboard')).json();
+ assert.equal(data.config.tasks.find(item=>item.id==='external').directory,outside);
+ assert.equal(data.config.tasks.find(item=>item.id==='one').directory,h.project);
+ assert.ok(data.projects.some(project=>project.directory===outside));
+ assert.equal((await fetch(h.origin+'/api/sessions?directory='+encodeURIComponent(outside))).status,200);
+ const persisted=JSON.parse(await fs.readFile(h.configPath,'utf8'));
+ assert.equal(persisted.tasks.find(item=>item.id==='external').directory,outside);
+});
+
+test('each task root controls its project list and new folder location',async t=>{
+ const h=await setup(t);
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightshift-root-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ await fs.mkdir(path.join(root,'repo'));
+ let response=await fetch(h.origin+'/api/projects?root='+encodeURIComponent(root));
+ let data=await response.json();
+ assert.deepEqual(data.projects.map(item=>item.directory),[path.join(root,'repo')]);
+ response=await post(h.origin,'/api/tasks',{id:'external-root',title:'New repo',goal:'Work',createDirectory:true,projectRoot:root});
+ assert.equal(response.status,201);
+ data=await (await fetch(h.origin+'/api/dashboard')).json();
+ const task=data.config.tasks.find(item=>item.id==='external-root');
+ assert.equal(task.projectRoot,root);
+ assert.equal(task.directory,path.join(root,'new-repo'));
+ assert.equal((await post(h.origin,'/api/tasks',{id:'invalid-root',goal:'Work',createDirectory:true,projectRoot:path.join(root,'missing')})).status,400);
 });

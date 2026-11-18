@@ -96,7 +96,7 @@ New dashboard tasks default to a new folder in the workspace. The folder name is
 reserved from the title (for example, `Café Demo` becomes `cafe-demo`), with numeric
 suffixes for names already present or reserved by other tasks. The folder is created
 only when live work starts; saving a task alone creates no folder or OpenCode session.
-Choose an existing project in the task form to keep working in that project instead.
+Choose an existing project in the task form to keep working in that project instead. Each task can set **Projektrod** to an existing absolute directory; its project list then shows folders in that root. Leave the default workspace root to use the usual project list.
 If the reserved path becomes occupied before starting, Nightshift refuses to reuse it.
 Folder creation journals a private staging name and its device/inode before publishing
 the directory through GNU `mv --no-clobber --no-target-directory` on Linux. A restart
