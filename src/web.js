@@ -104,7 +104,6 @@ async function validateTaskInput(input,existing,projects){
  if(maxMinutes!==null&&(!Number.isFinite(maxMinutes)||maxMinutes<=0))throw requestError(400,'Maximum minutes must be positive');
  if(minMinutes!==null&&maxMinutes!==null&&minMinutes>maxMinutes)throw requestError(400,'Maximum minutes must be at least the minimum');
  const session=input.session===''||input.session==null?null:String(input.session);
- if(session&&existing.some(task=>task.id!==input.originalId&&task.session===session))throw requestError(409,`OpenCode session "${session}" is already assigned to another task`);
  const model=input.model??null;
  if(model!==null&&(!model||typeof model!=='object'||typeof model.id!=='string'||!model.id||typeof model.providerID!=='string'||!model.providerID||Object.keys(model).some(key=>!['id','providerID'].includes(key))))throw requestError(400,'Invalid model selection');
  if(input.createDirectory&&session)throw requestError(400,'New folders cannot reuse a session');

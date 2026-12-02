@@ -194,18 +194,19 @@ test('dashboard creates, updates and deletes project-bound tasks',async t=>{
  const persisted=JSON.parse(await fs.readFile(h.configPath,'utf8'));
  assert.equal(persisted.tasks.at(-1).id,'second-task');
  assert.equal(persisted.tasks.at(-1).directory,'project');
- const duplicateSession=await post(h.origin,'/api/tasks',{
-  id:'third-task',directory:h.project,goal:'Use an already assigned session',maxMinutes:5,session:'dev'
+ const sharedSession=await post(h.origin,'/api/tasks',{
+  id:'third-task',directory:h.project,goal:'Reuse an already assigned session',maxMinutes:5,session:'dev'
  });
- assert.equal(duplicateSession.status,409);
+ assert.equal(sharedSession.status,201);
+ assert.equal(h.config.tasks.find(task=>task.id==='third-task').session,'dev');
  const updated=await fetch(`${h.origin}/api/tasks/second-task`,{
   method:'PUT',headers:{origin:h.origin,'content-type':'application/json'},
   body:JSON.stringify({id:'second-task',title:'Improved task title',directory:h.project,goal:'Improve focused coverage',acceptance:[],priority:1,minMinutes:0,maxMinutes:8,maxIterations:2,session:null})
  });
  assert.equal(updated.status,200);
- assert.equal(h.config.tasks.at(-1).title,'Improved task title');
- assert.equal(h.config.tasks.at(-1).id,'second-task');
- assert.equal(h.config.tasks.at(-1).session,null);
+ const improved=h.config.tasks.find(task=>task.id==='second-task');
+ assert.equal(improved.title,'Improved task title');
+ assert.equal(improved.session,null);
  const dashboard=await (await fetch(h.origin+'/api/dashboard')).json();
  assert.equal(dashboard.config.tasks.find(task=>task.title==='Improved task title').id,'second-task');
  const wrongProject=await post(h.origin,'/api/tasks',{

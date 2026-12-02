@@ -53,8 +53,6 @@ export function validateConfig(c) {
     if(t.maxIterations!=null&&(!Number.isSafeInteger(t.maxIterations)||t.maxIterations<1))throw Error('maxIterations must be a positive integer');
     if (t.priority != null && !Number.isFinite(t.priority)) throw Error('priority must be a number');
   }
-  const sessions=c.tasks.map(t=>t.session).filter(Boolean);
-  if (new Set(sessions).size !== sessions.length) throw Error('developer sessions must be unique');
   if (c.tasks.some(t=>!path.isAbsolute(t.directory)) || !path.isAbsolute(c.supervisor.directory)) throw Error('directories must be absolute');
   return c;
 }
