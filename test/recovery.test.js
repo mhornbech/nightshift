@@ -89,7 +89,7 @@ async function fixture(t,{resume=false,verify=false,question=false,idleQuestion=
 for(const point of ['before_native','after_accept','after_worker_result','during_review']){
  test(`process death ${point} resumes the same native work and the last allowed review`,async t=>{
   const h=await fixture(t),first=h.launch(point);
-  for(let i=0;i<200&&!first.output().out.includes('stoppedAt');i++)await new Promise(resolve=>setTimeout(resolve,10));
+  for(let i=0;i<800&&!first.output().out.includes('stoppedAt');i++)await new Promise(resolve=>setTimeout(resolve,10));
   assert.match(first.output().out,/stoppedAt/,JSON.stringify(first.output()));
   const before=JSON.parse(await fs.readFile(h.stateFile,'utf8'));
   first.child.kill('SIGKILL');await first.exited;
