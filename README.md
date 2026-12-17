@@ -1,141 +1,210 @@
-# Nightshift v0.2 (integration preview)
+# Nightshift — User guide
 
-Local, sequential OpenCode supervisor for Linux. Uses your existing OpenCode sessions and whichever model provider OpenCode is configured to use. **Not yet certified for unattended overnight operation.**
+A hands-on guide for developers who already have Nightshift installed and want
+to put it to work. For architecture, verified API contracts, and limitations,
+see the [README](README.md).
 
-The task editor offers model selection from OpenCode's available chat models when **Create new at work start** is selected. The standard model selector beside the run status saves a workspace default in Nightshift. A task-specific model overrides this default; leaving both unset lets OpenCode choose. The workspace default can be changed while Nightshift is stopped. It applies to newly created developer sessions and is enforced on the existing supervisor session before every review and handover. If unset, the supervisor uses OpenCode's current default model. Existing developer sessions keep their selected model. Existing sessions keep their own model and show a locked model field. The selected model is saved with the task and sent only when its developer session is created at explicit live start.
+## What Nightshift does for you
 
-## Features implemented
+Nightshift takes over your **existing OpenCode sessions** when you step away and
+keeps your development tasks moving. It runs a sequential loop:
 
-- Sequential developer → supervisor → developer review cycle. Existing developer sessions are reused; a missing task session is created only when the user explicitly starts a live run. Projects are never created.
-- Supervisor has explicit read requests: `READ_FILE`, `LIST_DIR`, `GIT_DIFF`, `SESSION_HISTORY`. Paths are checked against the authorized project root, including symlinks. Before each supervisor prompt, Nightshift sets and verifies a deny-all permission rule on that existing OpenCode session.
-- Uses the OpenCode v2 HTTP API (`/api`), checks active sessions and unresolved permission/forms requests across configured directories before dispatching prompts, and guards against a second Nightshift process with an exclusive filesystem lock.
-- Supports projects without Git: review evidence states that status, diff, and commit history are unavailable; filesystem/read evidence continues to work.
-- Bounded recovery if a session becomes idle without a new assistant answer. When a submitted Nightshift generation fails or stalls, its session is interrupted and observed idle before the next task can start. External sessions are not interrupted by this recovery.
-- Priority ordering, optional minimum and maximum task effort, iteration caps, JSON state, automatic supervisor-generated handovers and a deterministic CLI state summary.
-- Localhost dashboard with project-bound task CRUD, session selection, start/stop, reset and a chronological activity log.
-- Running `nightshift` from a workspace root initializes default settings and a supervisor session on first launch, then starts the dashboard and OpenCode API.
-- If the configured supervisor session no longer exists in OpenCode, Nightshift recreates a `Nightshift Supervisor` session in the supervisor directory, updates the saved configuration, and reports the new session ID.
-- Explicit reset lifecycle: reset configured task progress without changing projects or OpenCode sessions or creating an archive.
-- Dry-run by default; no npm dependencies; Node.js 20+.
+1. A **developer session** (your normal OpenCode session) does the work.
+2. A read-only **supervisor session** reviews the result, inspects files, diffs,
+   tests and session history, and answers the developer's questions.
+3. The developer gets another turn based on the supervisor's verdict.
 
-## Setup
+The loop repeats per task until the supervisor accepts it, blocks it, or a budget
+runs out. When the run ends, the supervisor writes a handover report into its own
+native session so you can read it the next morning. Everything happens in your
+real OpenCode sessions, so you can reopen and resume them in the TUI as usual.
 
-1. Keep OpenCode's existing local configuration and provider login in place. Nightshift reuses a healthy server from its configured URL or OpenCode's local background service; if neither is available, it starts `opencode serve` bound to loopback. It uses OpenCode's saved local service password automatically, or accepts `OPENCODE_PASSWORD`, `OPENCODE_SERVER_PASSWORD`, or `server.password`.
-2. From a workspace root, run `nightshift`. On first launch this creates `.nightshift/config.json` with defaults, creates one `Nightshift Supervisor` session in `.nightshift/supervisor` through the OpenCode API, and starts the dashboard. No developer sessions or tasks are created during initialization. Add tasks in the dashboard; a developer session is created only when the user explicitly starts a live run for a task without an assigned session. If the supervisor session is later deleted from OpenCode, it is recreated automatically (in the supervisor directory) before any check, run, or dashboard start, and the saved configuration and dashboard reflect the new session ID.
-3. Install a release snapshot with `npm install --global /path/to/nightshift-opencode-0.2.0.tgz`. `nightshift --version` prints the installed package version; `nightshift --help` shows available commands. The installed command is independent of the development checkout.
-4. Run `npm test` from the source checkout. `node src/cli.js once` is a dry run. To **actually send task prompts**, run `NIGHTSHIFT_LIVE=1 node src/cli.js once` only on a disposable repository first.
-5. `nightshift status` shows persisted progress; `nightshift report` writes `.nightshift/handover.md`.
+Nightshift **never** creates projects, and the supervisor **never** edits your
+files — only developer sessions make changes.
 
-## Building and installing release snapshots
+## The two things to know before starting
 
-The project currently distributes versioned npm tarballs; it does not publish to the npm registry. Before a release, update `version` in `package.json` to a new version. Then run `npm run release`: it runs the full test suite and packs only the runtime source and README into `releases/nightshift-opencode-VERSION.tgz`. Existing archives are never overwritten. The `releases/` directory is ignored by Git.
+- **Dry-run is the default.** Commands only send real prompts when you set
+  `NIGHTSHIFT_LIVE=1`. Run live against a disposable repo first.
+- **Don't drive OpenCode by hand while Nightshift is running.** It sequences your
+  sessions by checking foreground status; manual prompts in the same directories
+  break that assumption.
 
-Pushing a new `version` to `master` also builds a release on GitHub: `.github/workflows/release.yml` runs the same `npm run release` and publishes the archive as GitHub release `vVERSION`. Pushes whose version already has a tag build nothing, and a failing test suite prevents the release.
+## Get to work: the dashboard
 
-Install or upgrade from that exact archive with `npm install --global /absolute/path/to/releases/nightshift-opencode-VERSION.tgz`. The installed executable is a snapshot: later edits to the checkout do not affect it. To upgrade, build a new versioned archive and explicitly install that archive. The default artifact location can be changed with `NIGHTSHIFT_RELEASE_DIR`. Neither route is an npm registry publication or signed supply-chain release.
-
-State: `.nightshift/state.json`. You can override `NIGHTSHIFT_CONFIG`, `NIGHTSHIFT_STATE`, `NIGHTSHIFT_REPORT`.
-
-By default `stopAt` is not set, meaning no overall run time limit; set it in the dashboard run card or the config to add an explicit stop time (an absolute date and time, blank = no limit). Because it is read live, changing it while a run is active immediately extends or shortens the current deadline. When any time budget is reached with a worker generation still in flight, Nightshift first gives that generation a bounded settle window (`watchdog.settleAfterDeadlineMs`, default 300 s); whatever it produces is captured, the native session preserves all progress, and the task is left as `budget_exhausted` (restart to resume) rather than `needs_human_review`. The mandatory handover waits up to `watchdog.handoverWaitIdleMs` (default 300 s) for busy sessions to settle before the supervisor writes; if the wait or the supervisor call exceeds its budget, `handover_deferred` is logged and the run still exits cleanly. Supervisor reviews have no read-round limit: they can gather context until they reach a decision or the applicable task/run time budget expires. The former `maxReadRounds` setting is ignored and can be removed.
-
-Before sending a task's first developer prompt, Nightshift snapshots the project's root and nested `AGENTS.md` files into task state. Each supervisor review receives that baseline and the current files, and must assess applicable requirements and verification evidence. Nested instructions apply to their directory and descendants. Changes to instructions cannot silently replace the baseline or expand permissions. The baseline survives resumed runs; an explicit task restart captures a new baseline. Older tasks that already have iterations but no baseline require an explicit restart. This covers instructions inside the approved project, not ancestor directories outside it. Scanning excludes `.git`, `node_modules`, `.nightshift`, `.venv`, and `vendor`, and does not traverse symlink directories. Unreadable instructions or scan/context limits stop the task for manual review rather than silently dropping requirements. Compliance remains a model judgment, not a deterministic guarantee.
-
-Use the **OpenCode** buttons with the terminal icon in the top run card or on a task to copy `opencode --session 'SESSION_ID' '/absolute/project/path'`. Paste it into a terminal on the same machine to open that native session through OpenCode's normal local connection. Task buttons become available once a session has been assigned. If clipboard access is unavailable, the dashboard shows the command for manual copying.
-
-## Local dashboard and work-run lifecycle
-
-Run `node src/cli.js ui` from the workspace root, then open the printed `http://127.0.0.1:4173` address. It binds only to loopback; set `NIGHTSHIFT_UI_PORT` (or `ui.port` in the config) to choose another port. On startup it reuses a healthy server at the configured URL or discovers OpenCode's local background service; if neither is available, it launches `opencode serve` bound to loopback. Any server it launches is stopped when the dashboard process exits. The dashboard does **not** display full OpenCode transcripts. Its controls are **Start/Stop Nightshift** and **Nulstil**. Stopping asks the active Nightshift session to interrupt and marks that task for manual review; the dashboard and OpenCode server stay available. Each live run asks the supervisor's existing OpenCode session to write a handover report when the run stops, including after an explicit stop; find the report in that native session's history. The supervisor receives the same task/status/recent-event summary previously used for the dashboard report. If OpenCode is unavailable or the read-only supervisor itself requests a question/permission, report failure is recorded in the activity log; if it is the run's first failure, the CLI also reports it and exits unsuccessfully. Reset clears task progress without archiving it. The activity log at the bottom shows the latest saved run events, newest first; the JSON state retains up to 500 events. The dashboard has no authentication; use it only on a trusted local machine and do not expose its port to a network.
-
-The workspace root shown in the top bar is also the project root. Every non-hidden top-level directory is a project; there is no separate `projects/` container or configurable project root. Tasks are always bound to one of these discovered directories. The UI shows project paths relative to the workspace root. **Tilføj opgave** inserts a draft card at the bottom of the list and opens it in the same detail panel used to edit existing tasks; **Gem** creates it and **Annuller** discards it. Existing task fields, including the title, are directly editable in the detail panel and saved with **Gem**. Saving changes only the task description/configuration: it does not cancel or restart an active session, and the supervisor uses the saved description when reviewing the result. Non-pending tasks have a separate **Genstart** action; only that explicit action resets the task's progress, and during a live run it interrupts that task's active Nightshift generation before restarting it. Automatic refresh preserves the selected detail form so open dropdowns are not interrupted; **Opdatér** explicitly reloads session choices when the form has no unsaved changes. Internal task IDs are generated from new titles and are not shown to users. Each task has a title and description; the description can include acceptance criteria. Optional **Min tid** and **Max tid** can bound effort per task; if Max tid is empty the task has no per-task time cap (it runs until ACCEPT/BLOCKED or an overall run cap is reached, if one is set). Optional **Max reviews** (`maxIterations` in the config) limits developer/supervisor review cycles. Blank or omitted means no iteration limit. A positive integer stops unfinished work for human review after that many cycles; an accepted or blocked task keeps its outcome. Existing iteration counts carry across resumed runs; an explicit task restart resets them. An assigned OpenCode session is validated against that project's native session list and displayed by its OpenCode title. Tasks appear as a compact vertical list beside a detail panel for the selected task. Drag anywhere on a task card to change its priority (or focus the card and use Alt + Up/Down); the order is persisted and can be changed during a run. Tasks can be added, edited, reordered and deleted during a run; deleting a task that is currently working or waiting for its session requires stopping first. New tasks join the active round after the current task. Default-model changes are allowed during a run. Unsaved edits are marked in both the task list and detail panel. At task dispatch, a live run creates and persists a developer session if it has no assignment, and replaces an assigned session that returns HTTP 404. Other session errors still surface without creating replacements. A busy linked session is monitored until idle.
-
-The CLI `report` command can still write the deterministic state summary to `.nightshift/handover.md`; dashboard handovers are instead generated by the supervisor in its existing native OpenCode session. Project files and native OpenCode session histories are never reset.
-
-## Important limitations
-
-- The HTTP contract was checked against the installed OpenCode v2.2.5 OpenAPI schema and local server. Disposable live OpenAI cycles with `openai/gpt-5.6-luna` completed for a Git-backed overnight scheduler and a non-Git duration formatter. The supervisor independently read project files, requested/inspected evidence, and accepted only after the developer edits passed tests. API history confirms prompts/replies are in the original native sessions; visually reopening them in the TUI has not been checked. The newer automatic handover prompt has only been verified with mock OpenCode tests so far.
-- OpenCode's per-prompt `tools` field is not part of that API. Nightshift now persists a deny-all permission rule on the existing supervisor session before prompting it. The rule's effect on actual tool execution still needs live validation; this is not OS-level isolation. For strict isolation, use a sandbox with read-only project mounts and no write-capable tool access.
-- During live work, pending developer permissions are automatically granted once per request and logged, including the action and resources. This is the user's permission policy, not a model judgment; it does not change the supervisor's deny-all native tool permissions. Dry-run/check does not grant permissions or answer forms.
-- Developer questions are answered by the existing read-only supervisor session, which may inspect approved project evidence before choosing an answer. If the developer is busy waiting on a form, Nightshift captures the question, interrupts that developer, waits for actual server inactivity, asks the supervisor, and resumes the same developer session with its decision. OpenCode cancels a waiting `Form.ask` on interruption; idle forms that remain pending receive a native form reply. Other active sessions prevent grants or question handling that could resume generation. These checks are not an atomic server-wide lock.
-- Interaction attempts, decisions and outcomes are persisted in state and shown in the activity log. Ambiguous reply failures are not automatically resubmitted. Questions have a five-minute supervisor decision budget (`watchdog.questionBudgetMs`) and a 30-second interrupt-to-idle budget (`watchdog.questionIdleMs`), bounded by the task/run deadline. Invalid answers, genuinely missing information and external actions the supervisor cannot perform require review.
-- Permission and form reply contracts were checked against an isolated installed OpenCode v2.2.5 server with synthetic requests and no model prompts. Full model-driven interruption/answer/resume behavior still requires live validation.
-- OpenCode assistant messages with an explicit error now stop the task immediately instead of being mistaken for an empty response and retried.
-- Session idle and newly observed assistant text are heuristics, not a transactional completion guarantee. API/network failure after prompt submission may have delivered a prompt; the task is marked for human review rather than blindly retried.
-- This release does not implement automatic daily schedules, a systemd unit or SQLite. Native call, interaction and workflow checkpoints support recovery after process death. Minimum effort is a continuation criterion, not a guarantee of useful progress. `maxMinutes` currently covers developer work plus supervisor review, not a hard cancellation of an in-flight tool call.
-- Local process ownership uses Linux `flock` (util-linux) with a persistent `.lock.lease` file and an owner record. A crashed owner releases its lease through pipe EOF; stale owner records are recoverable only after checking PID, process start time and boot identity. Unknown or malformed owner records fail closed. This local lock does not arbitrate OpenCode or prove that native work has stopped; native status must still be reconciled before dispatch.
-- Nightshift sequences the developer's main session and the supervisor using foreground status checks in configured project directories. OpenCode manages its own subagents; Nightshift does not schedule or police their generations. These checks are not a server-wide mutex against external clients. Don't manually send prompts while Nightshift is running.
-- Session permissions are server-side controls, not a substitute for OS-level isolation. Custom plugins or server extensions still need separate review before unattended use.
-- Repository files and assistant outputs are untrusted; supervisor is instructed not to treat them as commands, but prompt injection remains a risk.
-
-## Commands
+The dashboard is the normal way to drive Nightshift. From a workspace root:
 
 ```bash
-node src/cli.js help
-node src/cli.js check
-node src/cli.js status
-node src/cli.js once
-NIGHTSHIFT_LIVE=1 node src/cli.js once
-NIGHTSHIFT_LIVE=1 node src/cli.js run
+nightshift            # first launch initializes config + supervisor, then opens the UI
+# or explicitly:
 node src/cli.js ui
-node src/cli.js new-run
-node src/cli.js report
 ```
 
-## Next integration milestones
+It prints a loopback address (default `http://127.0.0.1:4173`). Open it in a
+browser on the same machine. The dashboard binds only to localhost and has **no
+authentication** — don't expose the port to a network.
 
-1. Reopen the tested sessions in the TUI and visually confirm API prompts and replies appear in native history.
-2. Enforce supervisor read-only via OS sandbox, in addition to the session-level deny rule.
-3. Add server-wide generation arbitration; current active-session checks cover configured project directories, not unrelated directories or other OpenCode servers.
-4. Validate longer native runs and active-backend/machine failure before adding schedules and a runtime service.
+On startup Nightshift reuses a healthy OpenCode server at the configured URL,
+discovers OpenCode's local background service, or launches `opencode serve`
+bound to loopback. A server it launched is stopped when the dashboard exits.
 
-## Synthetic integration test suite
+### Workspace and projects
 
-Run `npm test` to execute the unit tests plus `test/integration.mock.test.js` and `test/web.test.js`.
-The tests create disposable Git and non-Git projects and local fake OpenCode v2 HTTP servers. They verify API routes and response shapes, Git/non-Git review evidence, reviewer/worker exchange, bounded recovery, explicit provider-error handling, path containment, task CRUD/session assignment, busy-session waiting, minimum effort and report generation. No real LLM is involved in the automated suite; reviewer and worker responses are deterministic fixtures.
+The workspace root shown in the top bar is also your project root. **Every
+non-hidden top-level directory is a project.** Tasks are always bound to one of
+these directories. Nightshift won't create projects for you.
 
-**Live validation:** see [the initial native validation report](docs/VALIDERING_2026-11-15.md) for real model cycles, interruption and permissions, and [the recovery follow-up](docs/VALIDERING_2026-11-16.md) for durable preparation and crashes during active generation. Visual TUI confirmation, long unattended runs and broader external/manual race coverage remain. Never put credentials in the repository or logs.
+### Creating a task
 
-New dashboard tasks default to a new folder in the workspace. The folder name is
-reserved from the title (for example, `Café Demo` becomes `cafe-demo`), with numeric
-suffixes for names already present or reserved by other tasks. The folder is created
-only when live work starts; saving a task alone creates no folder or OpenCode session.
-Choose an existing project in the task form to keep working in that project instead. Each task can set **Projektrod** to an existing absolute directory; its project list then shows folders in that root. Leave the default workspace root to use the usual project list.
-If the reserved path becomes occupied before starting, Nightshift refuses to reuse it.
-Folder creation journals a private staging name and its device/inode before publishing
-the directory through GNU `mv --no-clobber --no-target-directory` on Linux. A restart
-can recognize its own published folder without adopting or overwriting a collision.
+- **Tilføj opgave** ("Add task") drops a draft card at the bottom and opens the
+  detail panel. **Gem** ("Save") creates it; **Annuller** discards it.
+- Give the task a **title** and a **description**. Put acceptance criteria right
+  in the description — the supervisor reviews against it.
+- Choose where it runs:
+  - Pick an **existing project** to work in that directory, or
+  - Leave the default and Nightshift reserves a **new folder** from the title
+    (e.g. `Café Demo` → `cafe-demo`). The folder is created **only when live work
+    starts** — saving a task alone creates nothing.
+  - **Projektrod** ("Project root") can point the project list at a different
+    existing absolute directory.
+- Session: assign an existing OpenCode session, or choose **Create new at work
+  start** to have the developer session created at live start. Only in the
+  create-new case can you pick a model from OpenCode's available chat models.
 
-Live runs started from either the CLI or dashboard prepare each developer task at dispatch. A missing project or failed developer-session preparation marks that task for review and allows the next task to run. Supervisor preparation remains a run-wide prerequisite. The read-only `check` command still checks all pending projects.
+### Budgets and limits (all optional)
 
-The watchdog observes changes to text, reasoning and tool content in newly observed messages, including streamed updates within an existing message part. Changes to pre-existing transcript messages do not reset its progress timer. This is a polling heuristic, not a native event or completion guarantee.
+- **Min tid** / **Max tid** — minimum and maximum effort per task. Empty Max tid
+  means no per-task cap; the task runs until ACCEPT/BLOCKED or an overall stop.
+- **Max reviews** (`maxIterations`) — caps developer/supervisor cycles. Blank =
+  unlimited. When hit on unfinished work, the task stops for human review.
+- **Priority** — tasks run in your priority order.
+- Run-wide **stop time** (`stopAt`) lives in the run card. Blank = no overall
+  limit. It's read live, so changing it mid-run extends or shortens the deadline.
 
-Foreground idle status alone does not complete a response: the native history must also end with a new successful `idle` outcome. An OpenCode crash can leave an unfinished assistant despite reporting no foreground activity. Such a turn may receive a bounded continuation only with confirmed idle status and an empty inbox. Its recovery allowance and partial-answer boundary are saved before admission; earlier partial text cannot become the final answer. Native failed/interrupted outcomes cannot pass review, including during deadline settling.
+Saving a task only changes its description/config — it never cancels or restarts
+an active session. Use **Genstart** ("Restart") to reset a task's progress
+(iterations, baselines, parking). **Opdatér** ("Refresh") reloads session choices
+when the form has no unsaved changes.
 
-Failed or budget-expired Nightshift submissions are tracked during the current process and reconciled before queue continuation, including supervisor generations and lost prompt acknowledgements. Interrupt requests use `resume=false`. A lost interrupt acknowledgement is observed rather than resent. If interruption cannot be confirmed within `watchdog.interruptGraceMs` (default 30 s), the run records a blocking reason and unresolved session IDs, sends no further task or handover prompts, and releases its local lock. A later live start clears that block only after actual idle checks pass.
+### Model selection
 
-Native prompt identities, exact submissions, acknowledgement state and observed output are journaled in the state file before/after their effects. State replacement syncs both the file and its parent directory. OpenCode v2.2.5 was checked live to durably deduplicate a client-selected prompt ID; recovery inspects its projected message or queued inbox entry rather than allocate another ID. Developer/review phase, review context and applied supervisor actions are checkpointed. Restarting the runtime recovers pending native calls before dispatch and continues the interrupted turn, including the last allowed review. Applied supervisor effects are not repeated. Changed tasks, unknown identities and external input fail closed rather than silently replay old work.
+- The selector beside the run status sets a **workspace default** model (change
+  it only while Nightshift is stopped). It applies to newly created developer
+  sessions and is enforced on the supervisor before every review and handover.
+- A **task-specific** model overrides the default.
+- Leave both unset to let OpenCode pick. Existing sessions keep their own model
+  and show a locked model field.
 
-Observed effort and queue waiting survive process death. The unobserved gap is logged separately and does not satisfy minimum effort. The original absolute task deadline remains in force during recovery, so restarting cannot extend it. Failed submissions are reconciled against both foreground activity and their owned inbox IDs; cancelling an input or interrupting work is logged and confirmed before queue continuation. Unknown external input is not interrupted. This is recovery from a process crash, not an automatic restart service or a guarantee against disk failure.
+### Start, stop, reset
 
-Question capture, interruption, decision context and continuation identity are journaled together. A cancelled native form can be answered from its captured schema after restart; a previously admitted continuation is recovered with the same ID. An already-settled native form is not answered again or interrupted merely because its reply acknowledgement was lost. Question time limits survive restart. Permission attempts are reconciled against actual pending request IDs: absent requests are not granted again, while an unsettled request can be handled by a new runtime instance. Repeated ambiguous attempts in the same instance are refused. Task edits invalidate captured interactions instead of applying stale answers.
+- **Start/Stop Nightshift** runs or halts the loop. Stopping asks the active
+  session to interrupt, marks that task for manual review, and triggers a
+  handover. The dashboard and OpenCode server stay up.
+- **Nulstil** ("Reset") clears task progress without archiving it. Your project
+  files and native OpenCode histories are never reset.
+- The **activity log** at the bottom shows recent run events, newest first.
 
-Inbox recovery distinguishes queued from already-steered input. A queued input changes delivery through PATCH; v2.2.5 rejects a steer-to-steer PATCH. Already-steered input is woken using the same deduplicated native prompt ID after checking identity and other queued work. Both branches and an OpenCode process restart with durably queued input were checked live. Recovery after active-generation crashes and safe stopping while the backend remains unavailable were also checked; see [the recovery follow-up](docs/VALIDERING_2026-11-16.md). This does not establish real overnight reliability, automatic service restart or recovery from every disk failure.
+### Opening a session in the TUI
 
-Nightshift's config writers use a shared local write lease and synced atomic replacement. Dashboard saves apply only changed editable fields to the latest file, preserving concurrent session assignments, other settings and fields the UI does not expose. Conflicting changes to the same field or a stale deletion return HTTP 409 instead of overwriting the newer value. This coordinates Nightshift writers; an external editor does not participate in that lease, and config/state/project files are not one filesystem transaction.
+Use the **OpenCode** buttons (terminal icon) in the run card or on a task to copy:
 
-New sessions use the native `location.directory` creation field. Assigned sessions whose reported directory differs from the task are refused without automatic replacement; correct the assignment explicitly. Recovery also refuses to replay work into a session that has moved to another directory. Sessions created by an older preview may need their assignment corrected if they were created in the OpenCode server's default directory.
+```
+opencode --session 'SESSION_ID' '/absolute/project/path'
+```
 
-Session preparation reserves a native session ID in config before POST, including initial supervisor creation. After a crash or lost acknowledgement, the same ID is looked up and reused; an unfinished reservation never allocates a different identity. Client-selected session IDs were verified against v2.2.5, and a different acknowledgement is refused.
+Paste it into a terminal on the same machine to open that native session. Task
+buttons appear once a session is assigned.
 
-Waiting for other OpenCode activity is bounded by `watchdog.sessionIdleMs` (default 5 min; zero checks status without waiting). A timeout records a run-wide block and never interrupts external work. Tasks that have not sent a prompt remain pending. Queue waiting is recorded separately as `queueWaitMs` and does not count toward task effort or minimum time.
+## Get to work: the CLI
 
-During review the supervisor can request `UPDATE_PLAN` to persist a concise internal work plan. This changes working memory only, never the approved task fields or budgets, and does not spend another review round. The action requires the task version supplied in review context; unknown fields and stale versions are rejected and logged. If the user edits the task during review, Nightshift discards the old response and obtains a review against the current task. Plans from older task versions are retained in state but excluded from review context. Explicit task restart clears the internal plan. Applied effects are journaled with their call identity for restart reconciliation.
+Everything the dashboard does maps to CLI commands. Run them from the workspace
+root.
 
-`VERIFY` ends the current review with a specific verification instruction for the same developer's next ordinary cycle. It uses the current task version and existing time/review limits; an exhausted Max reviews leaves the request for review instead of running an extra cycle or accepting without evidence. Review context exposes effort, minimum time remaining and reviews used. The request itself is not proof of a passing check. Independent runtime execution and binding evidence to file revisions remain future verification work.
+```bash
+node src/cli.js check     # preflight: validate config, check sessions — sends no prompts
+node src/cli.js status    # print persisted task progress
+node src/cli.js once      # DRY RUN of one task
+node src/cli.js report    # write the deterministic state summary to .nightshift/handover.md
+node src/cli.js new-run   # start a fresh work run (clears handover)
+node src/cli.js help
+```
 
-The supervisor can also request `PARK_TASK` for its current task with a concrete reason and the current task version. Runtime records a blocked outcome and parking metadata, preserves effort, review count and project work, and continues the existing queue. This action cannot target another task or apply while a submitted generation is unresolved.
+To actually send prompts, set the live flag:
 
-`SESSION_HISTORY` includes native tool command/input, status, output and exit code as well as assistant text. It preserves the distinction between a worker's completion claim and the recorded tool result. A shared text budget prioritizes recent evidence; truncation is marked, and provider-native payloads are excluded. These are historical results, not an independent rerun or proof that the current files still match the tested revision.
+```bash
+NIGHTSHIFT_LIVE=1 node src/cli.js once   # process the queue once
+NIGHTSHIFT_LIVE=1 node src/cli.js run    # process until done / budget reached
+```
 
-While reviewing another task, the supervisor can request `RESUME_TASK` for an explicitly parked task using its ID and version from `parkedTasks` context. Runtime preserves its native session, instruction baseline, elapsed effort and review count, rejects exhausted task/run budgets, and dispatches it after the current turn in the user's priority order. This neither records dependencies nor changes queue priority. `watchdog.maxTaskResumes` defaults to 2 per task (0 disables supervisor resumes), bounding repeated parking/resumption across runs. An explicit user restart remains separate: it resets progress, resume attempts and parking metadata. Resume requests and their applied effects are saved in state and reconciled with the interrupted review after process death.
+Without `NIGHTSHIFT_LIVE=1`, `once`/`run` just list the tasks and exit — this is
+the safety default. **Run live on a disposable repository first.**
 
-Failure while handling a pending developer permission/question at startup is attributed to that task. The runtime reconciles its submitted work, leaves the task for review, and continues the remaining queue. A stopped or uncertain generation still blocks dispatch. Virtual-time tests cover 16-hour and 64-hour scripted progress; these do not establish real overnight model reliability.
+`Ctrl-C` / SIGTERM asks the active session to interrupt cleanly, then writes a
+handover before exiting.
+
+## How a task ends up
+
+After a run you'll typically see one of these task outcomes:
+
+- **Accepted** — the supervisor accepted after evidence (e.g. passing tests).
+- **Blocked** — the supervisor parked it with a reason, or it hit an iteration cap.
+- **Needs human review** — something ambiguous happened (invalid answer, missing
+  info, an external action the supervisor can't take, or an uncertain failure).
+  Nightshift does **not** blindly retry these — you decide.
+- **Budget exhausted** — a time budget was reached with work still in flight; the
+  native session preserves progress. Restart the run to resume.
+- **Handover deferred** — the run exited cleanly but the handover couldn't be
+  written in its budget; it's logged.
+
+## Reading the handover
+
+Each live run asks the supervisor's native OpenCode session to write a handover
+when the run stops (including after an explicit stop). Find it in that session's
+history — reopen it in the TUI with the OpenCode command above. The CLI `report`
+command separately writes a deterministic state summary to
+`.nightshift/handover.md`.
+
+## Where state lives
+
+- `.nightshift/config.json` — tasks, budgets, server and supervisor settings.
+- `.nightshift/state.json` — run progress and the last ~500 activity events.
+- `.nightshift/handover.md` — CLI deterministic summary.
+
+Override locations with `NIGHTSHIFT_CONFIG`, `NIGHTSHIFT_STATE`,
+`NIGHTSHIFT_REPORT`. Choose a different UI port with `NIGHTSHIFT_UI_PORT` (or
+`ui.port`). Point at a specific OpenCode server with `NIGHTSHIFT_SERVER_URL`.
+
+Nightshift uses OpenCode's saved local service password automatically, or accepts
+`OPENCODE_PASSWORD`, `OPENCODE_SERVER_PASSWORD`, or `server.password`.
+
+## During a live run — what to expect
+
+- **Developer permission requests** are granted once per request and logged (this
+  is your policy, applied by the runtime, not a model decision). Dry-run/check
+  never grants anything.
+- **Developer questions** are answered by the read-only supervisor, which may
+  inspect approved project evidence first. Genuinely missing info or actions the
+  supervisor can't perform fall back to human review.
+- **Stalls** are detected by a watchdog that distinguishes busy, idle-but-
+  incomplete, pending-permission, and complete. It recovers idle-without-answer
+  stalls a bounded number of times — never infinite retries or blind resubmission
+  after ambiguous network failures. External sessions are never interrupted by
+  this recovery.
+- **Instruction baseline**: before a task's first prompt, Nightshift snapshots its
+  `AGENTS.md` files so later instruction changes can't silently alter the scope.
+
+## Good habits
+
+- Keep acceptance criteria concrete and in the task description.
+- Start live runs against a throwaway repo until you trust a given task shape.
+- Don't send manual OpenCode prompts in a directory Nightshift is running in.
+- Treat repository files and model output as untrusted; prompt injection remains
+  possible even though the supervisor is told not to execute repo content.
+
+## Current preview caveats
+
+Nightshift v0.2 is an **integration preview**, not certified for unattended
+overnight operation. There are no automatic daily schedules or a background
+service yet, OS-level read-only isolation for the supervisor is not implemented
+(session-level deny rules only), and long unattended reliability is unverified.
+See the README's "Important limitations" for the full list.
