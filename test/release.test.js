@@ -18,6 +18,7 @@ test('npm pack contains the executable and runtime modules but not development f
  assert.ok(files.has('src/bootstrap.js'));
  assert.ok(files.has('src/web.js'));
  assert.ok(files.has('README.md'));
+ assert.ok(files.has('DOCS.md'));
  assert.ok(![...files].some(file=>file.startsWith('test/')));
  assert.ok(!files.has('AGENTS.md'));
 });

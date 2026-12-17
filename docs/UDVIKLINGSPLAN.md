@@ -38,7 +38,7 @@ Genoptagelse, et nyt løsningsforsøg og genstart af en tjeneste er forskellige 
 
 **Grundlag for prioriteringen**
 
-Alle 103 eksisterende tests bestod ved kodegennemgangen. De dækker deterministiske forløb og mock-HTTP-servere; den automatiske suite bruger ingen rigtig model. README beskriver tidligere liveforsøg, men den henviste `docs/HANDOVER.md` findes ikke i dette checkout. Automatisk permission-grant, supervisorbesvarede spørgsmål og valgfri Max reviews er allerede implementeret; planen skal styrke dem og deres samspil med køen.
+Alle 103 eksisterende tests bestod ved kodegennemgangen. De dækker deterministiske forløb og mock-HTTP-servere; den automatiske suite bruger ingen rigtig model. `DOCS.md` (tidligere README) beskriver tidligere liveforsøg, men den henviste `docs/HANDOVER.md` findes ikke i dette checkout. Automatisk permission-grant, supervisorbesvarede spørgsmål og valgfri Max reviews er allerede implementeret; planen skal styrke dem og deres samspil med køen.
 
 Brugerens afklaringer flytter køens fortsættelse, begrænsede styringsværktøjer og genoptagelse foran en større udbygning af verifikation. Ny evidensindsamling skal understøtte review inden for brugerens eksisterende grænser. Et stort benchmark- eller rapporteringsprojekt skal ikke være forudsætning for at rette konkrete stopklodser.
 

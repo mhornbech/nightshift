@@ -28,7 +28,7 @@ The task editor offers model selection from OpenCode's available chat models whe
 
 ## Building and installing release snapshots
 
-The project currently distributes versioned npm tarballs; it does not publish to the npm registry. Before a release, update `version` in `package.json` to a new version. Then run `npm run release`: it runs the full test suite and packs only the runtime source and README into `releases/nightshift-opencode-VERSION.tgz`. Existing archives are never overwritten. The `releases/` directory is ignored by Git.
+The project currently distributes versioned npm tarballs; it does not publish to the npm registry. Before a release, update `version` in `package.json` to a new version. Then run `npm run release`: it runs the full test suite and packs only the runtime source, README and DOCS into `releases/nightshift-opencode-VERSION.tgz`. Existing archives are never overwritten. The `releases/` directory is ignored by Git.
 
 Pushing a new `version` to `master` also builds a release on GitHub: `.github/workflows/release.yml` runs the same `npm run release` and publishes the archive as GitHub release `vVERSION`. Pushes whose version already has a tag build nothing, and a failing test suite prevents the release.
 

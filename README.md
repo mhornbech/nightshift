@@ -2,7 +2,7 @@
 
 A hands-on guide for developers who already have Nightshift installed and want
 to put it to work. For architecture, verified API contracts, and limitations,
-see the [README](README.md).
+see the [technical documentation](DOCS.md).
 
 ## What Nightshift does for you
 
@@ -207,4 +207,4 @@ Nightshift v0.2 is an **integration preview**, not certified for unattended
 overnight operation. There are no automatic daily schedules or a background
 service yet, OS-level read-only isolation for the supervisor is not implemented
 (session-level deny rules only), and long unattended reliability is unverified.
-See the README's "Important limitations" for the full list.
+See "Important limitations" in [DOCS.md](DOCS.md) for the full list.
