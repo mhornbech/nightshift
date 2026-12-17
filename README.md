@@ -28,9 +28,11 @@ The task editor offers model selection from OpenCode's available chat models whe
 
 ## Building and installing release snapshots
 
-The project currently distributes local, versioned npm tarballs; it does not publish to the npm registry. Before a release, update `version` in `package.json` to a new version. Then run `npm run release`: it runs the full test suite and packs only the runtime source and README into `releases/nightshift-opencode-VERSION.tgz`. Existing archives are never overwritten. The `releases/` directory is ignored by Git.
+The project currently distributes versioned npm tarballs; it does not publish to the npm registry. Before a release, update `version` in `package.json` to a new version. Then run `npm run release`: it runs the full test suite and packs only the runtime source and README into `releases/nightshift-opencode-VERSION.tgz`. Existing archives are never overwritten. The `releases/` directory is ignored by Git.
 
-Install or upgrade from that exact archive with `npm install --global /absolute/path/to/releases/nightshift-opencode-VERSION.tgz`. The installed executable is a snapshot: later edits to the checkout do not affect it. To upgrade, build a new versioned archive and explicitly install that archive. The default artifact location can be changed with `NIGHTSHIFT_RELEASE_DIR`. This is a local release workflow, not an npm registry publication or signed supply-chain release.
+Pushing a new `version` to `master` also builds a release on GitHub: `.github/workflows/release.yml` runs the same `npm run release` and publishes the archive as GitHub release `vVERSION`. Pushes whose version already has a tag build nothing, and a failing test suite prevents the release.
+
+Install or upgrade from that exact archive with `npm install --global /absolute/path/to/releases/nightshift-opencode-VERSION.tgz`. The installed executable is a snapshot: later edits to the checkout do not affect it. To upgrade, build a new versioned archive and explicitly install that archive. The default artifact location can be changed with `NIGHTSHIFT_RELEASE_DIR`. Neither route is an npm registry publication or signed supply-chain release.
 
 State: `.nightshift/state.json`. You can override `NIGHTSHIFT_CONFIG`, `NIGHTSHIFT_STATE`, `NIGHTSHIFT_REPORT`.
 
